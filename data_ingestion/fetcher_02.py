@@ -95,7 +95,11 @@ def obtener_metricas_sentimiento(session: requests.Session, api_key: str, symbol
                 continue
             if isinstance(data, list):
                 metricas[clave] = data
-        elif res.status_code != 400:
-            logger.warning(f"[api_rest_sentimiento] {clave} HTTP {res.status_code}: {res.text}")
+        else:
+            # Un 400 suele significar rango inválido o fuera de retención: debe quedar en el log.
+            logger.warning(
+                f"[api_rest_sentimiento] {clave} HTTP {res.status_code} "
+                f"({url.split('/')[-1]} {symbol.upper()} {tf} {start_ms}-{end_ms}): {res.text[:300]}"
+            )
 
     return metricas, peticiones

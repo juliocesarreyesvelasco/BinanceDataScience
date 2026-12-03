@@ -1,140 +1,120 @@
 # Ingesta de datos — visión de negocio
 
-> Documento de negocio. Arquitectura técnica: `proceso_arquitectura_binance.md`. Campos y linaje: `diccionario_datos.md`.
+> Arquitectura: `proceso_arquitectura_binance.md`. Campos y linaje: `diccionario_datos.md`. Interpretación: `motor_cuantitativo_de_microestructura.md` y `ciclos_de_microestructura_y_fases_del_mercado.md`.
 
-## 1. Qué hace la plataforma
+## 1. Qué produce
 
-Convierte datos públicos de futuros perpetuos de Binance en datasets listos para analizar microestructura, posicionamiento y presión de apalancamiento.
+Datos públicos de futuros perpetuos de Binance listos para analizar microestructura, posicionamiento y presión de apalancamiento.
 
 - 5 activos: BNB, ETH, XRP, SOL y BTC.
-- 3 temporalidades: 5 minutos, 15 minutos y 12 horas.
-- Cobertura de precio y funding: 3 años.
-- Cobertura de sentimiento: 28 días de API, acumulados en maestros propios.
+- 3 temporalidades: 5m, 15m y 12h.
+- Cobertura: 3 años de precio y funding; 12h alineado desde 2023-05-20 en todos los activos; 28 días de sentimiento de API, acumulados en maestros propios.
 - Dos productos: historia completa para investigación y snapshots recientes de BTC para análisis asistido por IA.
 
-## 2. Preguntas de negocio que responde
+## 2. Preguntas que responde
 
-- ¿Dónde se está acumulando el apalancamiento?
-- ¿Quién está posicionado: retail, cuentas VIP o ballenas?
-- ¿El funding está castigando a un lado del mercado?
-- ¿Quién está agrediendo el mercado: compradores o vendedores?
-- ¿El precio y el posicionamiento están alineados o divergen?
-- ¿En qué fase del ciclo parece estar el mercado: acumulación, markup, distribución o purga?
+- ¿Dónde se acumula el apalancamiento?
+- ¿Quién está posicionado: retail, cuentas grandes o ballenas?
+- ¿El funding castiga a un lado del mercado?
+- ¿Quién agrede el mercado: compradores o vendedores?
+- ¿Precio y posicionamiento están alineados o divergen?
+- ¿En qué fase del ciclo está el mercado: acumulación, markup, distribución o purga?
 
-## 3. Fuentes y valor
+## 3. Fuentes
 
-| Fuente | Qué aporta | Pregunta que ayuda a responder | Frecuencia o límite |
-|---|---|---|---|
-| Klines | Precio, volumen, volatilidad y liquidez por vela | Contexto y estructura del mercado | 3 años |
-| Funding | Costo de mantener una posición apalancada | ¿Quién paga por estar dentro? | Cada 8 h |
-| Open Interest | Valor del apalancamiento abierto | ¿El movimiento tiene combustible? | 28 días de API |
-| Global Long/Short | Posicionamiento de la masa minorista | ¿Dónde está el consenso retail? | 28 días de API |
-| Top Accounts | Posicionamiento de cuentas top-trader | ¿Qué hacen las cuentas grandes? | 28 días de API |
-| Top Positions | Posicionamiento de las mayores posiciones | ¿Qué hacen las ballenas? | 28 días de API |
-| Taker Volume | Volumen agresor comprador y vendedor | ¿Quién cruza el libro? | 28 días de API |
-
-## 4. Qué significa cada familia de datos
-
-### Precio y liquidez
-
-Las Klines describen qué hizo el precio, con cuánto volumen y en qué rango. Son la base para medir retorno, volatilidad, actividad y absorción.
-
-### Apalancamiento
-
-El Open Interest mide cuánto capital está comprometido. Un OI creciente con precio lateral sugiere acumulación de apalancamiento; una caída violenta sugiere purga.
-
-### Posicionamiento
-
-Los ratios long/short separan tres lecturas:
-
-- **Global:** masa minorista.
-- **Top accounts:** cuentas grandes.
-- **Top positions:** posiciones grandes, proxy de ballenas.
-
-La divergencia entre estos ratios es más informativa que un ratio aislado.
-
-### Flujo agresor
-
-El volumen taker distingue compradores y vendedores que consumen liquidez. Sirve para validar rupturas, absorción y trampas.
-
-### Costo de mantener
-
-El funding es el peaje periódico de las posiciones perpetuas. Un funding alto castiga a los largos; uno negativo, a los cortos.
-
-## 5. Transformaciones y su impacto
-
-| Transformación | Qué hace | Por qué importa |
+| Fuente | Aporta | Límite |
 |---|---|---|
-| Consolidación por timestamp | Une precio, sentimiento y funding en una sola línea temporal | Permite comparar fuentes en la misma vela |
-| Alineación exacta de sentimiento | Asigna cada observación a su vela | Evita inventar datos donde no hay observación |
-| Funding heredado | Cada vela recibe la última tasa vigente | Refleja el costo real de mantener la posición |
-| Retorno y rango | Mide dirección y volatilidad de la vela | Resume el comportamiento del precio |
-| Volumen vendedor | Deriva la parte vendedora del volumen taker | Completa la lectura de agresión |
-| Deltas de volumen | Mide cambio frente a la vela anterior | Detecta aceleración o freno de actividad |
-| Hora local | Añade la referencia de México | Facilita lectura operativa |
-| Proyección de 17 columnas | Selecciona las variables relevantes para IA | Reduce ruido sin alterar las velas |
+| Klines | Precio, volumen, volatilidad y liquidez por vela | 3 años |
+| Funding | Costo de mantener una posición apalancada | 3 años; cada 8 h |
+| Open Interest | Valor del apalancamiento abierto | 28 días de API |
+| Global Long/Short | Posicionamiento minorista | 28 días de API |
+| Top Accounts | Posicionamiento de cuentas top | 28 días de API |
+| Top Positions | Posicionamiento de posiciones grandes | 28 días de API |
+| Taker Volume | Volumen agresor comprador y vendedor | 28 días de API |
 
-## 6. Cobertura e implicaciones
+## 4. Lectura por familia
 
-| Dato | Cobertura | Implicación |
-|---|---|---|
-| Klines | 3 años | Historia suficiente para contexto y modelos |
-| Funding | 3 años | Permite reconstruir el costo de posiciones |
-| Sentimiento | 28 días de API + acumulado | No hay histórico previo al inicio de la plataforma |
-| Snapshot 5m | Últimas 144 velas | 12 horas de contexto reciente |
-| Snapshot 15m | Últimas 96 velas | 24 horas de contexto reciente |
-| Snapshot 12h | Últimas 28 velas | 14 días de contexto reciente |
-| Liquidaciones | No disponible | No se puede medir purga por liquidación directa |
-| Order book / trades individuales | No disponible | No se puede reconstruir intención por orden |
+- **Precio y liquidez:** las Klines describen qué hizo el precio, con cuánto volumen y en qué rango. Base para retorno, volatilidad y absorción.
+- **Apalancamiento:** el Open Interest mide capital comprometido. OI creciente con precio lateral sugiere acumulación; caída violenta sugiere purga.
+- **Posicionamiento:** los ratios long/short separan retail (`global_ls_ratio`), cuentas top (`top_accounts_ratio`) y posiciones top (`top_positions_ratio`). La divergencia entre ellos aporta más que un ratio aislado.
+- **Flujo agresor:** el volumen taker distingue compradores y vendedores que consumen liquidez. Sirve para validar rupturas, absorción y trampas.
+- **Costo de mantener:** el funding es el pago periódico entre largos y cortos. Funding alto castiga a los largos; negativo, a los cortos.
 
-## 7. Productos de datos
+## 5. Transformaciones clave
+
+| Transformación | Efecto |
+|---|---|
+| Fusión incremental de klines | Upsert por `open_time_ms`: antepone histórico, rellena huecos y refresca la vela más reciente. |
+| Consolidación por timestamp | Une precio, sentimiento y funding en una línea temporal. |
+| Alineación exacta de sentimiento | Asigna cada observación a su vela; no inventa datos. |
+| Funding heredado | Cada vela recibe la última tasa vigente. |
+| Retorno y rango | Resumen de dirección y volatilidad de la vela. |
+| Volumen vendedor | Deriva la parte vendedora del volumen taker. |
+| Deltas de volumen | Flujo agresor comprador, vendedor y neto de cada vela. |
+| Ratios en log-odds | Escala simétrica y comparable para modelos. |
+| Concentración | Compara cuentas top contra nocional top. |
+| Hora local | Referencia de México para lectura operativa. |
+| Proyección de 18 columnas | Reduce ruido sin alterar las velas del snapshot. |
+
+## 6. Productos
 
 ### Historia completa
 
-En `outputs/data/<símbolo>/consolidado/` se generan 7 archivos por cada una de las 5 criptos:
+En `outputs/data/<símbolo>/consolidado/` se generan 7 archivos por símbolo:
 
 - 3 datasets analíticos, uno por temporalidad.
 - 3 maestros de sentimiento, uno por temporalidad.
 - 1 maestro de funding, compartido por las tres temporalidades.
 
-Estos archivos contienen la historia completa y alimentan el estado incremental. Son la fuente para investigación, backtesting y reconstrucción.
+Conservan la historia completa y alimentan el estado incremental.
 
 ### Snapshots de BTC
 
-En `outputs/btcusdt/` se generan solo los snapshots compactos de BTC. Ninguna otra cripto produce carpeta en `outputs/`.
+En `outputs/btcusdt/` se generan solo snapshots de BTC.
 
 | Archivo | Timeframe | Filas | Cobertura |
 |---|---|---:|---|
-| `data_ddmmyy_5.csv` | 5m | 144 | 12 horas |
-| `data_ddmmyy_15.csv` | 15m | 96 | 24 horas |
-| `data_ddmmyy_720.csv` | 12h | 28 | 14 días |
+| `Bitcoin_DDMM_HHMM_5.csv` | 5m | 768 | 64 h |
+| `Bitcoin_DDMM_HHMM_15.csv` | 15m | 1152 | 12 días |
+| `Bitcoin_DDMM_HHMM_720.csv` | 12h | 56 | 28 días |
 
-- `ddmmyy` es la fecha local de México del momento de exportación.
-- Cada archivo contiene velas nativas, sin muestreo ni bloques reciente/histórico.
-- Las 17 columnas son una proyección del dataset completo.
-- Se excluye la vela en formación antes de recortar las filas.
-- La exportación lee solo la cola del dataset, no la historia completa.
-- Al inicio de la exportación se eliminan los snapshots previos de los tres timeframes; si no hay datos de BTC, la carpeta queda vacía.
-- Una segunda corrida del mismo día sobrescribe el archivo de ese timeframe.
-- No se genera archivo de resumen; el resultado se registra en el log.
+- `DDMM_HHMM` es la fecha y hora local de México del momento de exportación.
+- `fecha_local` usa `America/Mexico_City` en 5m/15m y UTC en 12h.
+- La fecha se escribe sin offset para que los visores no reconviertan la hora. El dataset completo sí conserva el offset.
+- Son 18 columnas: proyección directa del dataset, sin muestreo.
+- Se excluye la vela en formación y las filas finales sin taker.
+- Se lee solo la cola del dataset.
+- La limpieza inicial elimina los snapshots previos de los tres timeframes.
 
 ### Paso opcional de Gemini
 
-Con `--con-ui`, al terminar la exportación la plataforma abre Chrome y deja seleccionado el chat fijo `Operacion_Diaria_BTC` para el análisis manual. No lee, transforma ni valida datos; requiere sesión gráfica y su fallo no invalida la ingesta.
+Con `--con-ui`, abre Chrome, entra al cuaderno `TradingBitcoin`, selecciona la conversación de análisis y adjunta el snapshot de 5m más reciente. No lee ni transforma datos; su fallo no invalida la ingesta. Detalle: `proceso_arquitectura_binance.md`, sección 9.
 
-## 8. Limitaciones para interpretar
+## 7. Cobertura
 
-- El sentimiento histórico es limitado: la API solo permite recuperar 28 días hacia atrás y los maestros acumulan desde la primera corrida.
+| Dato | Cobertura | Implicación |
+|---|---|---|
+| Klines | 3 años | Contexto y modelos. |
+| Funding | 3 años | Reconstruye el costo de posiciones. |
+| Sentimiento | 28 días de API + acumulado | Sin histórico previo al inicio de la plataforma. |
+| Snapshot 5m | 768 velas | 64 h recientes. |
+| Snapshot 15m | 1152 velas | 12 días recientes. |
+| Snapshot 12h | 56 velas | 28 días recientes. |
+| Liquidaciones | No disponible | No se puede medir purga por liquidación directa. |
+| Order book / trades individuales | No disponible | No se puede reconstruir intención por orden. |
+
+## 8. Límites
+
+- El sentimiento histórico depende de la retención de 28 días de la API; los maestros acumulan desde la primera corrida.
 - Las columnas de sentimiento pueden quedar vacías en velas antiguas.
 - El funding se hereda; no se suman todos los pagos dentro de una vela de 12 h.
-- Los huecos históricos no se reparan de forma efectiva en la implementación actual.
-- La última vela del dataset puede estar en formación.
-- El snapshot es una ventana reciente: no sirve para calcular cobertura histórica ni para backtesting de largo plazo.
-- Solo BTC tiene snapshot; las otras criptos solo existen en la historia completa.
-- El snapshot sobrescribe el archivo del día; no hay versionado por hora.
-- Al inicio de la exportación se borran los snapshots previos; si el proceso falla después, la carpeta puede quedar vacía o incompleta.
-- Los ratios son agregados; no identifican traders individuales.
+- Los ratios son snapshots puntuales del top 20 % por margen; no identifican traders individuales.
+- La última vela del dataset puede estar en formación; el snapshot la excluye.
+- El snapshot es una ventana reciente: no sirve para backtesting de largo plazo.
+- La limpieza elimina los snapshots previos; no hay histórico de snapshots.
+- Si la exportación falla tras la limpieza, la carpeta puede quedar vacía o incompleta.
 - El funding indica costo, no dirección futura del precio.
+- El proyecto no ejecuta órdenes.
 
 ## 9. Casos de uso
 
@@ -146,15 +126,15 @@ Con `--con-ui`, al terminar la exportación la plataforma abre Chrome y deja sel
 - Analizar el contexto reciente de BTC con un archivo acotado.
 - Construir variables de entrada para modelos predictivos con la historia completa.
 
-## 10. Glosario de negocio
+## 10. Glosario
 
 | Término | Definición |
 |---|---|
 | Kline | Vela de precio con apertura, máximo, mínimo, cierre y volumen. |
 | Funding | Pago periódico entre largos y cortos para acercar el perpetuo al spot. |
 | Open Interest | Capital abierto en posiciones de futuros. |
-| Long/Short Ratio | Relación entre posicionamiento largo y corto. |
-| Top Trader | Cuenta o posición clasificada como grande por Binance. |
+| Long/Short Ratio | Relación entre posicionamiento largo y corto; es un odds, no un porcentaje. |
+| Top Trader | Cuenta o posición del top 20 % por margen según Binance. |
 | Taker | Orden que consume liquidez del libro. |
 | Mark Price | Precio de referencia para funding y liquidaciones. |
 | Snapshot | Archivo con las últimas N velas nativas de un timeframe. |

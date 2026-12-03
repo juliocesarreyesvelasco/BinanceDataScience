@@ -7,6 +7,12 @@ import sys
 import tkinter as tk
 from pathlib import Path
 
+# Códigos de salida que el launcher traduce a un modo de ejecución.
+CODIGO_COMPLETO = 0        # Botón "Iniciar Todo": ingesta + Gemini.
+CODIGO_CANCELADO = 1       # Botón "Cancelar" o cierre de ventana: no ejecutar nada.
+CODIGO_SOLO_INGESTA = 2    # Botón "Solo Descargar Datos": ingesta sin Gemini.
+CODIGO_SIN_SELECCION = 3   # Timeout o fallo de GUI: ingesta sin Gemini.
+
 
 def obtener_geometria_pantalla_principal() -> dict:
     """Detecta la resolución y offset (+X+Y) de la pantalla principal vía xrandr."""
@@ -44,6 +50,9 @@ class CuentaRegresivaApp:
         self.root = tk.Tk()
         self.root.title("Iniciando Ingesta Binance")
         self.tiempo_restante = 10
+        # Si la ventana se destruye sin un handler explícito, el modo seguro es
+        # ejecutar solo la ingesta (sin Gemini).
+        self.codigo_salida = CODIGO_SIN_SELECCION
 
         mon = obtener_geometria_pantalla_principal()
 
@@ -129,22 +138,32 @@ class CuentaRegresivaApp:
     def actualizar_reloj(self):
         self.tiempo_restante -= 1
         if self.tiempo_restante <= 0:
-            self.iniciar_todo()
+            self.tiempo_agotado()
         else:
             self.lbl_reloj.config(text=str(self.tiempo_restante))
             self.root.after(1000, self.actualizar_reloj)
 
-    def iniciar_todo(self):
+    def _cerrar(self, codigo: int):
+        """Guarda el modo elegido y cierra la ventana.
+
+        El código se devuelve después de `mainloop()`, no con `sys.exit()`
+        dentro del callback, para no depender de la propagación de SystemExit.
+        """
+        self.codigo_salida = codigo
         self.root.destroy()
-        sys.exit(0)
+
+    def iniciar_todo(self):
+        self._cerrar(CODIGO_COMPLETO)
 
     def solo_ingesta(self):
-        self.root.destroy()
-        sys.exit(2)
+        self._cerrar(CODIGO_SOLO_INGESTA)
 
     def cancelar(self):
-        self.root.destroy()
-        sys.exit(1)
+        self._cerrar(CODIGO_CANCELADO)
+
+    def tiempo_agotado(self):
+        print("[GUI_COUNTDOWN] Tiempo agotado sin selección: se ejecutará solo la ingesta.")
+        self._cerrar(CODIGO_SIN_SELECCION)
 
 
 if __name__ == "__main__":
@@ -153,4 +172,5 @@ if __name__ == "__main__":
         app.root.mainloop()
     except Exception as e:
         print(f"[GUI_COUNTDOWN] Error gráfico: {e}")
-        sys.exit(0)
+        sys.exit(CODIGO_SIN_SELECCION)
+    sys.exit(app.codigo_salida)

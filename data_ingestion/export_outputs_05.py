@@ -16,19 +16,20 @@ import pandas as pd
 
 LOGGER = logging.getLogger("binance_orquestador.export_outputs")
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
+ZONA_12H = ZoneInfo("UTC")
 
 SIMBOLO_EXPORTACION = "BTCUSDT"
 TIMEFRAMES_POR_DEFECTO = ["5m", "15m", "12h"]
 MINUTOS_POR_TF = {"5m": 5, "15m": 15, "12h": 720}
-# 5m: 12 h de cobertura; 15m: 24 h; 12h: 14 días.
-LIMITE_FILAS_POR_TF = {"5m": 144, "15m": 96, "12h": 28}
+# 5m: 64 h de cobertura; 15m: 12 días; 12h: 28 días.
+LIMITE_FILAS_POR_TF = {"5m": 768, "15m": 1152, "12h": 56}
 VENTANA_INICIAL_BYTES = 1 << 20
-PATRON_SNAPSHOT = re.compile(r"^data_\d{6}_(5|15|720)\.csv$")
+PATRON_SNAPSHOT = re.compile(r"^(?:data_\d{6}|Bitcoin_\d{4}_\d{4})_(?:5|15|720)\.csv$")
 
 COLUMNAS_COMPACTAS = [
     "fecha_local", "open", "high", "low", "close", "volume", "quote_asset_volume",
     "number_of_trades", "taker_buy_quote_asset_volume", "retorno_pct", "rango_hl_pct",
-    "oi_value_usd", "global_ls_ratio", "top_accounts_ratio", "top_positions_ratio",
+    "oi_value_usd", "global_ls_ratio", "top_accounts_ratio", "top_positions_ratio", "concentracion",
     "taker_buy_sell_ratio", "fundingRate",
 ]
 
@@ -62,12 +63,31 @@ def _leer_cola(archivo: Path, filas: int) -> pd.DataFrame:
 
     texto = (encabezado + b"".join(lineas[-filas:])).decode("utf-8", errors="replace")
     try:
-        try:
-            return pd.read_csv(io.StringIO(texto), engine="pyarrow")
-        except ImportError:
-            return pd.read_csv(io.StringIO(texto), low_memory=False)
+        # Sin pyarrow: convierte los timestamps con offset a UTC y pierde la hora local.
+        return pd.read_csv(io.StringIO(texto), low_memory=False)
     except pd.errors.EmptyDataError:
         return pd.DataFrame()
+
+
+def _normalizar_fecha_local(df: pd.DataFrame, tf: str) -> pd.DataFrame:
+    """Fija la zona del snapshot: CDMX para 5m/15m y UTC para 12h.
+
+    Se escribe sin sufijo de offset (`-06:00`/`+00:00`) a propósito: visores como
+    Google Sheets, Gemini o algunos parsers reconocen el offset y convierten el
+    instante a su propia zona, mostrando una hora que no es la del archivo.
+    Sin offset, la cadena se lee tal cual.
+    """
+    if "open_time_ms" not in df.columns:
+        return df
+    zona = ZONA_12H if tf == "12h" else ZONA_HORARIA
+    aperturas = pd.to_datetime(df["open_time_ms"], unit="ms", utc=True)
+    df = df.copy()
+    df["fecha_local"] = aperturas.dt.tz_convert(zona).dt.strftime("%Y-%m-%d %H:%M:%S")
+    return df
+
+
+def _nombre_zona(tf: str) -> str:
+    return "UTC" if tf == "12h" else "America/Mexico_City"
 
 
 def _limpiar_snapshots(salida_dir: Path) -> list[str]:
@@ -95,7 +115,7 @@ def minutos_timeframe(tf: str) -> int:
 
 def nombre_snapshot(tf: str, ahora_ms: int) -> str:
     fecha = datetime.fromtimestamp(ahora_ms / 1000, tz=ZONA_HORARIA)
-    return f"data_{fecha:%d%m%y}_{minutos_timeframe(tf)}.csv"
+    return f"Bitcoin_{fecha:%d%m}_{fecha:%H%M}_{minutos_timeframe(tf)}.csv"
 
 
 def _escribir_atomico(df: pd.DataFrame, archivo: Path) -> int:
@@ -136,7 +156,22 @@ def exportar_archivo(
         if pd.notna(ultimo_cierre) and int(ultimo_cierre) > ahora_ms:
             df = df.iloc[:-1]
 
+    # El endpoint de taker publica con un periodo de rezago: la última vela
+    # cerrada puede no traerlo todavía. Se descartan solo las filas FINALES
+    # incompletas; un hueco interior se conserva para que sea visible.
+    if "taker_buy_sell_ratio" in df.columns and len(df):
+        pendientes = df["taker_buy_sell_ratio"].isna().to_numpy()
+        corte = len(pendientes)
+        while corte > 0 and pendientes[corte - 1]:
+            corte -= 1
+        df = df.iloc[:corte]
+
+    if df.empty:
+        LOGGER.warning("Sin filas completas que exportar para %s: %s", tf, archivo_origen.name)
+        return None
+
     df = df.tail(limite)
+    df = _normalizar_fecha_local(df, tf)
 
     columnas = [c for c in COLUMNAS_COMPACTAS if c in df.columns]
     faltantes = [c for c in COLUMNAS_COMPACTAS if c not in df.columns]
@@ -147,7 +182,10 @@ def exportar_archivo(
 
     df = df[columnas]
     caracteres = _escribir_atomico(df, archivo_salida)
-    LOGGER.info("Snapshot BTC %s: %s filas -> %s", tf, len(df), archivo_salida)
+    LOGGER.info(
+        "Snapshot BTC %s: %s filas en %s -> %s",
+        tf, len(df), _nombre_zona(tf), archivo_salida,
+    )
     return {
         "symbol": SIMBOLO_EXPORTACION,
         "timeframe": tf,

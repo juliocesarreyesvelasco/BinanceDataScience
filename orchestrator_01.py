@@ -18,14 +18,14 @@ LOG_DIR.mkdir(exist_ok=True)
 
 
 def setup_master_logger():
-    logger = logging.getLogger("master_orchestrator")
-    if not logger.handlers:
-        logger.setLevel(logging.INFO)
-        formatter = logging.Formatter("%(asctime)s - %(levelname)s - [%(name)s] - %(message)s")
-        ch = logging.StreamHandler(sys.stdout)
-        ch.setFormatter(formatter)
-        logger.addHandler(ch)
-    return logger
+    """Configura el logger raíz una sola vez; los módulos solo se cuelgan de él."""
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(levelname)s - [%(name)s] - %(message)s",
+        stream=sys.stdout,
+        force=True,
+    )
+    return logging.getLogger("master_orchestrator")
 
 
 def verificar_acceso_x11() -> bool:
@@ -81,7 +81,7 @@ def main():
         logger.info(">> FASE 2: Evaluando estado del entorno gráfico para Google Chrome...")
         if verificar_acceso_x11():
             try:
-                import browser_orchestator_01 as gemini_bot
+                import browser_orchestrator_01 as gemini_bot
                 logger.info("[ORQUESTADOR] Pantalla activa detectada. Iniciando automatización visual...")
                 exito_ui = gemini_bot.ejecutar_flujo_browser()
                 if not exito_ui:

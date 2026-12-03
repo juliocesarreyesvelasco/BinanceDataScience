@@ -23,10 +23,9 @@ __pycache__/
 *.tmp
 
 # Datos y logs generados por el pipeline
-data/
 logs/
 outputs/
-linux_services/
 
-# Datos y logs generados por el pipeline
-.git/
+# Sandbox de estudio: JSON crudos y mallas derivadas
+cerebro*/raw/
+cerebro*/mallas/

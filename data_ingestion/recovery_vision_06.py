@@ -18,7 +18,7 @@ COLUMNAS_KLINES = [
 ]
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR_POR_DEFECTO = BASE_DIR / "data"
+DATA_DIR_POR_DEFECTO = BASE_DIR / "outputs" / "data"
 
 
 def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: datetime, out_dir: Path, logger):

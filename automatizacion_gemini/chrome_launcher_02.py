@@ -1,14 +1,13 @@
 """chrome_launcher_02.py: Detección multimonitor, lanzamiento y maximizado de Chrome."""
 
+import logging
 import os
 import re
 import subprocess
 import time
 from pathlib import Path
 
-from _logging_00 import obtener_logger
-
-LOGGER = obtener_logger()
+LOGGER = logging.getLogger("binance_orquestador.gemini")
 TIMEOUT_VENTANA_SEGUNDOS = 15
 CHROME_BIN = os.getenv("CHROME_BIN", "google-chrome")
 TITULOS_VENTANA = ("Gemini", "Google Chrome")

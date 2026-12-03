@@ -27,9 +27,14 @@ DIAS_LOTE_KLINES = {"5m": 30, "15m": 30, "12h": 180}
 RETENCION_DIAS_SENTIMIENTO = 28
 PUNTOS_POR_LOTE_SENTIMIENTO = 480
 SOLAPE_PERIODOS_SENTIMIENTO = 2
+UMBRAL_REPARACION_COMPLETA = 24
 PAUSA_ENTRE_LOTES = 0.25
 PAUSA_SEGUNDOS = 1
 ANOS_HISTORIA = 3
+# Inicio histórico fijo por timeframe (ISO 8601 UTC). Sustituye el cálculo de
+# ANOS_HISTORIA para ese tf. Alinea la profundidad entre símbolos cuando un
+# dataset nació con otra ventana: los maestros de 12h arrancan en 2023-05-20.
+INICIO_HISTORICO = {"12h": "2023-05-20T12:00:00+00:00"}
 
 
 def _obtener_klines_rango(client, symbol: str, tf: str, start_ms: int, end_ms: int, logger) -> list:
@@ -79,6 +84,20 @@ def _inicio_dia_ms(ahora_utc: datetime) -> int:
     return int(inicio_local.timestamp() * 1000)
 
 
+def _inicio_historico_ms(tf: str, ahora_utc: datetime) -> int:
+    """Inicio de la ventana histórica de klines para un timeframe.
+
+    Si el tf tiene fecha fija en INICIO_HISTORICO se usa esa; si no, se calcula
+    con ANOS_HISTORIA. Así todos los símbolos comparten el mismo punto de
+    partida y el backfill puede anteponer historia sin depender de la fecha
+    en que se creó cada archivo.
+    """
+    fecha = INICIO_HISTORICO.get(tf)
+    if fecha:
+        return int(datetime.fromisoformat(fecha).timestamp() * 1000)
+    return int((ahora_utc - timedelta(days=365 * ANOS_HISTORIA)).timestamp() * 1000)
+
+
 def _requiere_reconciliacion(df_master, inicio_dia_ms: int) -> bool:
     if df_master is None or df_master.empty or "timestamp" not in df_master.columns:
         return True
@@ -103,8 +122,23 @@ def _planificar_rangos_sentimiento(symbol: str, tf: str, df_master, ahora_utc: d
 
     rangos = [(max(ultimo - solape, piso), ahora_ms)]
     for inicio_hueco, fin_hueco in consolidator.detectar_huecos_timestamps(df_master, tf, desde_ms=piso, hasta_ms=ahora_ms):
-        if fin_hueco - inicio_hueco > 2 * intervalo:
+        if fin_hueco - inicio_hueco >= intervalo:
             rangos.append((inicio_hueco, fin_hueco))
+
+    # Huecos parciales: la fila existe pero alguna columna quedó vacía.
+    # `ultimo` es exclusivo para no re-pedir la vela en curso en cada corrida.
+    parciales = consolidator.detectar_huecos_sentimiento(df_master, tf, desde_ms=piso, hasta_ms=ultimo)
+    if len(parciales) > UMBRAL_REPARACION_COMPLETA:
+        # Muchos huecos dispersos: sale más barato re-barrer la ventana completa
+        # que pedir un lote por hueco.
+        logger.info(
+            f"[{symbol.upper()}] {tf}: {len(parciales)} huecos dispersos; "
+            "reparación completa de la ventana de retención."
+        )
+        rangos.append((piso, ahora_ms))
+    elif parciales:
+        logger.info(f"[{symbol.upper()}] {tf}: {len(parciales)} rango(s) con columnas vacías a reparar.")
+        rangos.extend(parciales)
 
     return _fusionar_rangos(rangos), False
 
@@ -192,23 +226,26 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     archivo_dataset = out_dir / f"dataset_analisis_{tf}.csv"
                     df_old = consolidator.cargar_estado_klines(archivo_dataset)
                     filas_previas = len(df_old)
+                    inicio_historico_ms = _inicio_historico_ms(tf, ahora_utc)
 
+                    rangos_relleno = []
                     if df_old.empty:
-                        rangos = [(fecha_inicio_global_ms, fecha_fin_ms)]
+                        rangos = [(inicio_historico_ms, fecha_fin_ms)]
                     else:
                         min_ms = int(df_old["open_time_ms"].min())
                         max_ms = int(df_old["open_time_ms"].max())
-                        rangos = []
-                        if min_ms > fecha_inicio_global_ms + 86400000:
-                            rangos.append((fecha_inicio_global_ms, min_ms))
-                        if fecha_fin_ms - max_ms > 60000:
-                            rangos.append((max_ms, fecha_fin_ms))
+                        if min_ms > inicio_historico_ms + 86400000:
+                            rangos_relleno.append((inicio_historico_ms, min_ms))
                         huecos = [
                             (inicio_hueco, fin_hueco)
                             for inicio_hueco, fin_hueco in consolidator.detectar_huecos(df_old, tf)
-                            if inicio_hueco >= fecha_inicio_global_ms and fin_hueco <= fecha_fin_ms
+                            if inicio_hueco >= inicio_historico_ms and fin_hueco <= fecha_fin_ms
                         ]
-                        rangos.extend(huecos)
+                        rangos_relleno.extend(huecos)
+                        rangos = list(rangos_relleno)
+                        if fecha_fin_ms - max_ms > 60000:
+                            rangos.append((max_ms, fecha_fin_ms))
+                    hubo_relleno = bool(rangos_relleno)
 
                     nuevos = []
                     for inicio_ms, fin_ms in rangos:
@@ -217,6 +254,8 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     df_nuevos = consolidator.normalizar_klines(nuevos)
                     filas_nuevas = len(df_nuevos)
                     df_klines = consolidator.combinar_klines(df_old, df_nuevos)
+                    filas_incorporadas = max(0, len(df_klines) - filas_previas)
+                    filas_actualizadas = max(0, filas_nuevas - filas_incorporadas)
 
                     df_sent_old = consolidator.cargar_master_sentimiento(out_dir, tf)
                     rangos_sent, recuperacion_sent = _planificar_rangos_sentimiento(symbol, tf, df_sent_old, ahora_utc, inicio_dia_ms, logger)
@@ -229,7 +268,12 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     df_dataset = consolidator.construir_dataset(symbol, df_klines, df_sent, df_fund, fecha_procesamiento)
                     if not df_dataset.empty:
                         consolidator.guardar_dataset(df_dataset, out_dir, tf)
-                        consolidator.auditar_dataset(logger, symbol, tf, filas_previas, filas_nuevas, df_dataset)
+                        consolidator.auditar_dataset(
+                            logger, symbol, tf, filas_previas, filas_nuevas, df_dataset,
+                            incorporadas=filas_incorporadas,
+                            actualizadas=filas_actualizadas,
+                            hubo_relleno=hubo_relleno,
+                        )
 
                     del df_old, df_nuevos, df_klines, df_sent_old, df_sent, df_dataset
                     gc.collect()

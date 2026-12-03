@@ -50,23 +50,36 @@ if [ -f "$REQ_FILE" ]; then
     fi
 fi
 
-# 3. INTERFAZ GRÁFICA: Cuenta regresiva (Tolerante con 3 opciones)
+# 3. INTERFAZ GRÁFICA: Cuenta regresiva (selección de modo)
 EXTRA_FLAGS=""
 echo "[GUI] Evaluando disponibilidad de pantalla para cuenta regresiva..."
 if [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
     "$VENV_DIR/bin/python3" "$GUI_SCRIPT"
     GUI_CODE=$?
 
-    if [ $GUI_CODE -eq 1 ]; then
-        echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
-        exit 0
-    elif [ $GUI_CODE -eq 2 ]; then
-        echo "[INFO] Modo seleccionado: SOLO INGESTA DE DATOS (Saltando automatización Gemini)."
-        EXTRA_FLAGS=""
-    else
-        echo "[INFO] Modo seleccionado: INGESTA COMPLETA + GEMINI."
-        EXTRA_FLAGS="--con-ui"
-    fi
+    # --con-ui SOLO se activa con el clic explícito en "Iniciar Todo" (código 0).
+    case "$GUI_CODE" in
+        0)
+            echo "[INFO] Modo seleccionado: INGESTA COMPLETA + GEMINI."
+            EXTRA_FLAGS="--con-ui"
+            ;;
+        1)
+            echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
+            exit 0
+            ;;
+        2)
+            echo "[INFO] Modo seleccionado: SOLO INGESTA DE DATOS (Saltando automatización Gemini)."
+            EXTRA_FLAGS=""
+            ;;
+        3)
+            echo "[INFO] Sin selección (tiempo agotado). Se ejecuta SOLO INGESTA, sin Gemini."
+            EXTRA_FLAGS=""
+            ;;
+        *)
+            echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se omite Gemini por seguridad."
+            EXTRA_FLAGS=""
+            ;;
+    esac
 else
     echo "[GUI] Servidor X11 no accesible. Continuando automáticamente en modo backend..."
 fi
