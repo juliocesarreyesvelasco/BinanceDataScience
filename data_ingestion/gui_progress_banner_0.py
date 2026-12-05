@@ -1,10 +1,37 @@
 """gui_progress_banner_0.py: Banner visual con barra de progreso para la Ingesta de Datos."""
 
 import multiprocessing as mp
+import subprocess
 import tkinter as tk
 from tkinter import ttk
 import os
 from pathlib import Path
+
+
+def _entorno_grafico() -> dict:
+    """Entorno para hablar con X11 sin forzar valores ya definidos por el launcher."""
+    env = os.environ.copy()
+    env.setdefault("DISPLAY", ":0")
+    env.setdefault("XAUTHORITY", f"{Path.home()}/.Xauthority")
+    return env
+
+
+def pantalla_disponible() -> bool:
+    """Indica si hay un servidor X11 utilizable para dibujar el banner.
+
+    Se usa `xset q` como sonda barata: no abre Tk ni deja procesos hijos cuando
+    el pipeline corre en modo backend (por ejemplo, al arrancar la máquina).
+    """
+    try:
+        resultado = subprocess.run(
+            ["xset", "q"],
+            env=_entorno_grafico(),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        return resultado.returncode == 0
+    except Exception:
+        return False
 
 
 class _ProgressWindowApp:
@@ -103,23 +130,35 @@ class _ProgressWindowApp:
 
 
 def _worker_process(queue: mp.Queue, total_steps: int):
-    os.environ.setdefault("DISPLAY", ":0")
-    os.environ.setdefault("XAUTHORITY", f"{Path.home()}/.Xauthority")
-    app = _ProgressWindowApp(queue, total_steps)
+    # Si la pantalla desapareció entre la sonda y el arranque del hijo, se sale
+    # en silencio: el pipeline sigue y no se imprime un traceback de Tk.
+    os.environ.update(_entorno_grafico())
+    try:
+        app = _ProgressWindowApp(queue, total_steps)
+    except tk.TclError:
+        return
     app.run()
 
 
 class IngestionProgressBanner:
     def __init__(self, total_steps: int):
         self.queue = mp.Queue()
+        self.process = None
+        self.activo = pantalla_disponible()
+        if not self.activo:
+            return
         self.process = mp.Process(target=_worker_process, args=(self.queue, total_steps))
         self.process.daemon = True
         self.process.start()
 
     def update(self, status: str, increment: int = 1):
+        if not self.activo:
+            return
         self.queue.put({"status": status, "increment": increment})
 
     def close(self):
+        if not self.activo:
+            return
         self.queue.put("STOP")
         self.process.join(timeout=1.0)
         if self.process.is_alive():

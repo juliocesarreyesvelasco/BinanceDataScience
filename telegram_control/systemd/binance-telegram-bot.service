@@ -1,0 +1,28 @@
+[Unit]
+Description=Bot de control Telegram - BinanceDataScience
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=julioc
+Group=julioc
+WorkingDirectory=/home/julioc/Documentos/BinanceDataScience/telegram_control
+ExecStart=/home/julioc/Documentos/BinanceDataScience/telegram_control/run.sh
+# on-failure: si run.sh sale con 0 porque ya hay otra instancia, systemd no
+# entra en un bucle de reinicios. Un crash real (código != 0) sí se reintenta.
+Restart=on-failure
+RestartSec=5
+# Un reinicio del bot no debe matar un pipeline en curso: el hijo conserva el
+# lock heredado y el bot nuevo lo detecta ocupado.
+KillMode=process
+Environment=PYTHONUNBUFFERED=1
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/home/julioc/.Xauthority
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

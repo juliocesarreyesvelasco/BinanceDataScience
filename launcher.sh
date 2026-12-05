@@ -11,6 +11,21 @@ UNIFIED_LOG="$BOT_DIR/logs/pipeline.log"
 mkdir -p "$BOT_DIR/logs"
 exec >> "$UNIFIED_LOG" 2>&1
 
+# Lock compartido con el bot de Telegram: una sola ejecución del pipeline.
+LOCK_FILE="$BOT_DIR/logs/pipeline.lock"
+if command -v flock >/dev/null 2>&1; then
+    if exec 9>>"$LOCK_FILE"; then
+        if ! flock -n 9; then
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SKIP] Ya hay una ejecución del pipeline en curso."
+            exit 0
+        fi
+    else
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] No se pudo abrir el lock; se ejecuta sin lock."
+    fi
+else
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] flock no disponible; sin lock de concurrencia."
+fi
+
 echo "================================================="
 echo "[$(date '+%Y-%m-%d %H:%M:%S')] INICIO: systemd timer"
 
@@ -84,6 +99,19 @@ else
     echo "[GUI] Servidor X11 no accesible. Continuando automáticamente en modo backend..."
 fi
 
+# 3.b Cadencia por símbolo (solo bajo systemd).
+#     A las 10, 16 y 23 se ingieren todos los pares; en el resto de horas solo
+#     BTC, que es el que alimenta los snapshots de Gemini. Las ejecuciones
+#     manuales (sin INVOCATION_ID) siguen procesando todos los pares.
+SCHEDULE_FLAGS=""
+if [ -n "${INVOCATION_ID:-}" ]; then
+    HOUR=$(date +%H)
+    case "$HOUR" in
+        10|16|23) ;;
+        *) SCHEDULE_FLAGS="--symbols BTCUSDT" ;;
+    esac
+fi
+
 # 4. Verificación de sintaxis
 echo "[CHECK] Verificando sintaxis de $(basename "$MAIN_SCRIPT")..."
 if ! "$VENV_DIR/bin/python3" -m py_compile "$MAIN_SCRIPT"; then
@@ -92,8 +120,8 @@ if ! "$VENV_DIR/bin/python3" -m py_compile "$MAIN_SCRIPT"; then
 fi
 
 # 5. Ejecución del orquestador maestro
-echo "[RUN] Ejecutando orquestador maestro con flags: ${EXTRA_FLAGS:-ninguno}..."
-"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $EXTRA_FLAGS
+echo "[RUN] Ejecutando orquestador maestro con flags: ${EXTRA_FLAGS:-ninguno}${SCHEDULE_FLAGS:+ $SCHEDULE_FLAGS}..."
+"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $EXTRA_FLAGS $SCHEDULE_FLAGS
 
 EXIT_CODE=$?
 if [ $EXIT_CODE -eq 0 ]; then

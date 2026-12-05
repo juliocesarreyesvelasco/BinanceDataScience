@@ -1,4 +1,4 @@
-"""export_outputs_05.py: Genera snapshots compactos de BTC para análisis con IA."""
+"""export_outputs_05.py: Genera snapshots compactos por símbolo para análisis con IA."""
 
 from __future__ import annotations
 
@@ -18,13 +18,18 @@ LOGGER = logging.getLogger("binance_orquestador.export_outputs")
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
 ZONA_12H = ZoneInfo("UTC")
 
+# Prefijo legible del archivo por símbolo. La carpeta destino es el símbolo en
+# minúsculas (outputs/<símbolo>/).
+PREFIJOS_SNAPSHOT = {
+    "BTCUSDT": "Bitcoin",
+}
+SIMBOLOS_EXPORTACION = list(PREFIJOS_SNAPSHOT)
 SIMBOLO_EXPORTACION = "BTCUSDT"
 TIMEFRAMES_POR_DEFECTO = ["5m", "15m", "12h"]
 MINUTOS_POR_TF = {"5m": 5, "15m": 15, "12h": 720}
 # 5m: 64 h de cobertura; 15m: 12 días; 12h: 28 días.
 LIMITE_FILAS_POR_TF = {"5m": 768, "15m": 1152, "12h": 56}
 VENTANA_INICIAL_BYTES = 1 << 20
-PATRON_SNAPSHOT = re.compile(r"^(?:data_\d{6}|Bitcoin_\d{4}_\d{4})_(?:5|15|720)\.csv$")
 
 COLUMNAS_COMPACTAS = [
     "fecha_local", "open", "high", "low", "close", "volume", "quote_asset_volume",
@@ -90,13 +95,21 @@ def _nombre_zona(tf: str) -> str:
     return "UTC" if tf == "12h" else "America/Mexico_City"
 
 
-def _limpiar_snapshots(salida_dir: Path) -> list[str]:
+def _patron_snapshot(prefijo: str) -> re.Pattern[str]:
+    """Patrón de snapshots de un símbolo (incluye el formato legado `data_`)."""
+    return re.compile(
+        rf"^(?:data_\d{{6}}|{re.escape(prefijo)}_\d{{4}}_\d{{4}})_(?:5|15|720)\.csv$"
+    )
+
+
+def _limpiar_snapshots(salida_dir: Path, prefijo: str) -> list[str]:
     """Elimina los snapshots previos de los tres timeframes."""
     if not salida_dir.is_dir():
         return []
+    patron = _patron_snapshot(prefijo)
     eliminados: list[str] = []
     for archivo in sorted(salida_dir.iterdir()):
-        if not archivo.is_file() or not PATRON_SNAPSHOT.match(archivo.name):
+        if not archivo.is_file() or not patron.match(archivo.name):
             continue
         try:
             archivo.unlink()
@@ -113,9 +126,9 @@ def minutos_timeframe(tf: str) -> int:
     return MINUTOS_POR_TF[tf]
 
 
-def nombre_snapshot(tf: str, ahora_ms: int) -> str:
+def nombre_snapshot(tf: str, ahora_ms: int, prefijo: str = "Bitcoin") -> str:
     fecha = datetime.fromtimestamp(ahora_ms / 1000, tz=ZONA_HORARIA)
-    return f"Bitcoin_{fecha:%d%m}_{fecha:%H%M}_{minutos_timeframe(tf)}.csv"
+    return f"{prefijo}_{fecha:%d%m}_{fecha:%H%M}_{minutos_timeframe(tf)}.csv"
 
 
 def _escribir_atomico(df: pd.DataFrame, archivo: Path) -> int:
@@ -130,6 +143,7 @@ def exportar_archivo(
     archivo_origen: Path,
     archivo_salida: Path,
     tf: str,
+    simbolo: str = SIMBOLO_EXPORTACION,
     incluir_vela_en_formacion: bool = False,
     ahora_ms: int | None = None,
 ) -> dict | None:
@@ -183,11 +197,11 @@ def exportar_archivo(
     df = df[columnas]
     caracteres = _escribir_atomico(df, archivo_salida)
     LOGGER.info(
-        "Snapshot BTC %s: %s filas en %s -> %s",
-        tf, len(df), _nombre_zona(tf), archivo_salida,
+        "Snapshot %s %s: %s filas en %s -> %s",
+        simbolo, tf, len(df), _nombre_zona(tf), archivo_salida,
     )
     return {
-        "symbol": SIMBOLO_EXPORTACION,
+        "symbol": simbolo,
         "timeframe": tf,
         "filas": len(df),
         "columnas": len(columnas),
@@ -200,51 +214,64 @@ def ejecutar_exportacion(
     data_dir: Path = Path("outputs/data"),
     out_dir: Path = Path("outputs"),
     timeframes: list[str] | None = None,
+    simbolos: list[str] | None = None,
     incluir_vela_en_formacion: bool = False,
     ahora_ms: int | None = None,
 ) -> list[dict]:
     data_dir, out_dir = Path(data_dir), Path(out_dir)
     timeframes = TIMEFRAMES_POR_DEFECTO if timeframes is None else timeframes
+    simbolos = SIMBOLOS_EXPORTACION if simbolos is None else simbolos
     ahora_ms = int(time.time() * 1000) if ahora_ms is None else int(ahora_ms)
 
-    origen_dir = data_dir / SIMBOLO_EXPORTACION.lower() / "consolidado"
-    salida_dir = out_dir / SIMBOLO_EXPORTACION.lower()
-
-    eliminados = _limpiar_snapshots(salida_dir)
-    LOGGER.info("Limpieza de snapshots: %s archivo(s) eliminado(s).", len(eliminados))
-
-    if not origen_dir.is_dir():
-        LOGGER.warning("No hay datos de %s en %s; no se genera snapshot.", SIMBOLO_EXPORTACION, origen_dir)
-        return []
-
     resultados: list[dict] = []
-    for tf in timeframes:
-        archivo_origen = origen_dir / f"dataset_analisis_{tf}.csv"
-        archivo_salida = salida_dir / nombre_snapshot(tf, ahora_ms)
-        stats = exportar_archivo(
-            archivo_origen,
-            archivo_salida,
-            tf,
-            incluir_vela_en_formacion=incluir_vela_en_formacion,
-            ahora_ms=ahora_ms,
+    for simbolo in simbolos:
+        prefijo = PREFIJOS_SNAPSHOT.get(simbolo)
+        if prefijo is None:
+            LOGGER.warning("Símbolo sin prefijo de snapshot configurado; se omite: %s", simbolo)
+            continue
+        origen_dir = data_dir / simbolo.lower() / "consolidado"
+        salida_dir = out_dir / simbolo.lower()
+
+        eliminados = _limpiar_snapshots(salida_dir, prefijo)
+        LOGGER.info(
+            "Limpieza de snapshots de %s: %s archivo(s) eliminado(s).",
+            simbolo, len(eliminados),
         )
-        if stats is not None:
-            resultados.append(stats)
+
+        if not origen_dir.is_dir():
+            LOGGER.warning("No hay datos de %s en %s; no se genera snapshot.", simbolo, origen_dir)
+            continue
+
+        for tf in timeframes:
+            archivo_origen = origen_dir / f"dataset_analisis_{tf}.csv"
+            archivo_salida = salida_dir / nombre_snapshot(tf, ahora_ms, prefijo)
+            stats = exportar_archivo(
+                archivo_origen,
+                archivo_salida,
+                tf,
+                simbolo=simbolo,
+                incluir_vela_en_formacion=incluir_vela_en_formacion,
+                ahora_ms=ahora_ms,
+            )
+            if stats is not None:
+                resultados.append(stats)
     return resultados
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-    parser = argparse.ArgumentParser(description="Genera snapshots compactos de BTCUSDT.")
+    parser = argparse.ArgumentParser(description="Genera snapshots compactos por símbolo.")
     parser.add_argument("--data-dir", type=Path, default=Path("outputs/data"))
     parser.add_argument("--out-dir", type=Path, default=Path("outputs"))
     parser.add_argument("--timeframes", nargs="+", default=TIMEFRAMES_POR_DEFECTO)
+    parser.add_argument("--symbols", nargs="+", default=SIMBOLOS_EXPORTACION)
     parser.add_argument("--incluir-vela-en-formacion", action="store_true")
     args = parser.parse_args()
     ejecutar_exportacion(
         data_dir=args.data_dir,
         out_dir=args.out_dir,
         timeframes=args.timeframes,
+        simbolos=args.symbols,
         incluir_vela_en_formacion=args.incluir_vela_en_formacion,
     )
 

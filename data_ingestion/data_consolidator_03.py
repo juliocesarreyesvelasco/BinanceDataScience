@@ -109,7 +109,7 @@ def normalizar_klines(datos: list) -> pd.DataFrame:
     df = df.sort_values("open_time_ms").reset_index(drop=True)
     return df.reindex(columns=COLUMNAS_KLINES)
 
-def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
+def cargar_estado_klines(archivo: Path, conservar_todas: bool = False) -> pd.DataFrame:
     if not archivo.exists():
         return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
     df = _leer_csv(archivo)
@@ -118,6 +118,17 @@ def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
     df = _coerce_klines(df)
     df = df.drop_duplicates(subset=["open_time_ms"], keep="last")
     df = df.sort_values("open_time_ms").reset_index(drop=True)
+    if conservar_todas:
+        # La reconstrucción por cola necesita la historia completa (sentimiento,
+        # funding y derivadas) para no perderla al reescribir el dataset.
+        # PyArrow interpreta `fecha_local` con offset como UTC; se restaura la
+        # zona local para que al reescribir no se pierda el offset original.
+        if "fecha_local" in df.columns:
+            df["fecha_local"] = (
+                pd.to_datetime(df["fecha_local"], utc=True, errors="coerce")
+                .dt.tz_convert(ZONA_HORARIA)
+            )
+        return df
     return df.reindex(columns=COLUMNAS_KLINES_ESTADO)
 
 def detectar_huecos(df: pd.DataFrame, tf: str) -> list[tuple[int, int]]:
@@ -357,7 +368,7 @@ def _preparar_master_sentimiento(df: pd.DataFrame, symbol: str, fecha_procesamie
         df["fecha_procesamiento"] = fecha_procesamiento
     return df.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
 
-def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir: Path, logger, fecha_procesamiento: str, df_old: pd.DataFrame = None):
+def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir: Path, logger, fecha_procesamiento: str, df_old: pd.DataFrame = None, origen: str = "api_sentimiento"):
     archivo = out_dir / f"sentimiento_{tf}_master.csv"
     if df_old is None:
         df_old = cargar_master_sentimiento(out_dir, tf)
@@ -371,11 +382,12 @@ def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir:
     df_new["symbol"] = symbol.upper()
     df_new["fecha_utc"] = pd.to_datetime(df_new["timestamp"], unit="ms")
     df_new["fecha_local"] = _fecha_local_desde_ms(df_new["timestamp"])
-    df_new["origen_datos"] = "api_sentimiento"
+    df_new["origen_datos"] = origen
     df_new["fecha_procesamiento"] = fecha_procesamiento
     df_new = df_new.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
 
     # OPTIMIZACIÓN: Fusión Inteligente para rendimiento O(1)
+    nuevos_df = df_new.iloc[0:0]
     if df_old.empty:
         df_final = df_new
         nuevos_reales = len(df_new)
@@ -388,12 +400,21 @@ def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir:
 
         columnas_datos = [c for c in COLUMNAS_SENTIMIENTO_DATASET if c in df_new.columns]
         en_previos = df_new["timestamp"].isin(previos)
-        if columnas_datos:
-            actualizados = int(df_new.loc[en_previos, "timestamp"][
-                df_new.loc[en_previos, columnas_datos].notna().any(axis=1)
-            ].nunique())
-        else:
-            actualizados = 0
+        nuevos_df = df_new.loc[~en_previos]
+        actualizados = 0
+        if columnas_datos and en_previos.any():
+            # Solo cuenta como actualización si el dato nuevo aporta un valor
+            # distinto. Re-pedir el solape con los mismos valores (lo normal en
+            # cada corrida) no debe forzar la reescritura de años de historia.
+            columnas_comunes = [c for c in columnas_datos if c in df_old.columns]
+            if columnas_comunes:
+                viejo = df_old.set_index("timestamp")[columnas_comunes]
+                nuevo = df_new.loc[en_previos].set_index("timestamp")[columnas_comunes]
+                comunes = nuevo.index.intersection(viejo.index)
+                if len(comunes):
+                    a = viejo.loc[comunes]
+                    b = nuevo.loc[comunes]
+                    actualizados = int((b.notna() & (b != a)).any(axis=1).sum())
 
         if nuevos_reales == 0 and actualizados == 0:
             df_final = df_old
@@ -411,8 +432,31 @@ def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir:
 
     stats = {"nuevos_reales": nuevos_reales, "actualizados": actualizados, "total": len(df_final), "written": False}
     if nuevos_reales > 0 or actualizados > 0:
-        storage.escribir_csv(df_final, archivo)
+        # Camino rápido: si todo lo nuevo cae después del último timestamp,
+        # se añade al final sin reescribir los años de historia del maestro.
+        nuevos_al_final = (
+            not df_old.empty
+            and actualizados == 0
+            and not nuevos_df.empty
+            and int(nuevos_df["timestamp"].min()) > int(df_old["timestamp"].max())
+        )
+        if nuevos_al_final:
+            try:
+                storage.agregar_csv(nuevos_df.sort_values("timestamp"), archivo)
+                stats["append"] = True
+            except (OSError, ValueError) as exc:
+                logger.warning(
+                    f"[sentimiento] {symbol} {tf}: append falló ({exc}); se reescribe el maestro."
+                )
+                storage.escribir_csv(df_final, archivo)
+        else:
+            storage.escribir_csv(df_final, archivo)
         stats["written"] = True
+        logger.info(
+            f"[sentimiento] {symbol} {tf}: +{nuevos_reales} nuevos, "
+            f"{actualizados} actualizados, {len(df_final)} filas "
+            f"({'append' if stats.get('append') else 'reescritura'})."
+        )
     return df_final, stats
 
 def _log_odds(largo, corto) -> pd.Series:
@@ -454,10 +498,23 @@ def construir_dataset(symbol: str, df_klines: pd.DataFrame, df_sent: pd.DataFram
         df = df.drop(columns=["timestamp"], errors="ignore")
 
     # Ratios en log-odds: simétricos y comparables entre activos.
-    for prefijo in ("global_ls", "top_accounts", "top_positions"):
+    # El backfill de Binance Vision solo trae el ratio (sin conteos long/short),
+    # así que si faltan las cuentas se usa log(ratio), que es matemáticamente
+    # equivalente a log(long/short).
+    ratios_log = {
+        "global_ls": "global_ls_ratio",
+        "top_accounts": "top_accounts_ratio",
+        "top_positions": "top_positions_ratio",
+    }
+    for prefijo, columna_ratio in ratios_log.items():
         largo, corto = f"{prefijo}_long_account", f"{prefijo}_short_account"
+        log = pd.Series(np.nan, index=df.index)
         if largo in df.columns and corto in df.columns:
-            df[f"{prefijo}_log"] = _log_odds(df[largo], df[corto])
+            log = _log_odds(df[largo], df[corto])
+        if columna_ratio in df.columns:
+            ratios = pd.to_numeric(df[columna_ratio], errors="coerce")
+            log = log.fillna(np.log(ratios.where(ratios > 0)))
+        df[f"{prefijo}_log"] = log
     # Concentración: amplitud (cuentas) menos tamaño (nocional).
     if "top_accounts_log" in df.columns and "top_positions_log" in df.columns:
         df["concentracion"] = df["top_accounts_log"] - df["top_positions_log"]
@@ -475,10 +532,59 @@ def construir_dataset(symbol: str, df_klines: pd.DataFrame, df_sent: pd.DataFram
 
     return df.reindex(columns=COLUMNAS_DATASET)
 
+def concatenar_dataset(df_hist: pd.DataFrame, df_tail: pd.DataFrame) -> pd.DataFrame:
+    """Une la historia inmutable con la cola recalculada.
+
+    La historia se conserva tal cual (sus columnas de sentimiento y derivadas ya
+    estaban calculadas); solo la cola se reconstruye desde klines + sentimiento.
+    """
+    if df_hist is None or df_hist.empty:
+        base = df_tail if df_tail is not None else pd.DataFrame()
+        return base.reindex(columns=COLUMNAS_DATASET).reset_index(drop=True)
+    if df_tail is None or df_tail.empty:
+        return df_hist.reindex(columns=COLUMNAS_DATASET).reset_index(drop=True)
+    df = pd.concat([df_hist, df_tail], ignore_index=True, sort=False)
+    return df.reindex(columns=COLUMNAS_DATASET)
+
+
 def guardar_dataset(df: pd.DataFrame, out_dir: Path, tf: str) -> Path:
     archivo = out_dir / f"dataset_analisis_{tf}.csv"
     storage.escribir_csv(df, archivo)
     return archivo
+
+
+def guardar_dataset_incremental(
+    df: pd.DataFrame,
+    df_tail: pd.DataFrame,
+    out_dir: Path,
+    tf: str,
+    filas_historia: int,
+    filas_previas: int,
+    logger=None,
+) -> tuple[Path, bool]:
+    """Guarda el dataset reemplazando solo la cola cuando es seguro.
+
+    `df` es el dataset completo (historia + cola) y `df_tail` solo la cola
+    recalculada. Si el archivo existente conserva exactamente las primeras
+    `filas_historia` filas y la cola empieza en la misma vela, se trunca y se
+    añade la cola sin reescribir la historia (mucho más rápido con CSVs de
+    cientos de MB). En cualquier otro caso se reescribe completo.
+
+    Devuelve `(ruta, uso_truncado)`.
+    """
+    archivo = out_dir / f"dataset_analisis_{tf}.csv"
+    if filas_historia > 0 and not df_tail.empty:
+        try:
+            if storage.reemplazar_cola_csv(df_tail, archivo, filas_historia, filas_previas):
+                return archivo, True
+        except Exception as error:  # noqa: BLE001 - nunca dejar el dataset a medias
+            if logger is not None:
+                logger.warning(
+                    "[DATASET] %s %s: truncado+append falló (%s); se reescribe completo.",
+                    out_dir.name, tf, error,
+                )
+    storage.escribir_csv(df, archivo)
+    return archivo, False
 
 def auditar_dataset(logger, symbol: str, tf: str, filas_previas: int, filas_nuevas: int,
                     df_dataset: pd.DataFrame, incorporadas: int = None,

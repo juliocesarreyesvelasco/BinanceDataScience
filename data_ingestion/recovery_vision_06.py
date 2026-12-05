@@ -72,7 +72,7 @@ def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: 
 
 def main():
     parser = argparse.ArgumentParser(description="Descarga manual de Klines desde Binance Vision")
-    parser.add_argument("--symbols", nargs="+", default=["BNBUSDT", "BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT"])
+    parser.add_argument("--symbols", nargs="+", default=["BNBUSDT", "BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "ZECUSDT"])
     parser.add_argument("--timeframes", nargs="+", default=["15m", "12h"])
     parser.add_argument("--years", type=int, default=3)
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR_POR_DEFECTO)

@@ -20,7 +20,7 @@ PROJECT_ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
 DATA_DIR_DEFAULT = PROJECT_ROOT / "outputs" / "data"
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 
-PARES = ["BNBUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "BTCUSDT"]
+PARES = ["BNBUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "BTCUSDT", "ZECUSDT"]
 #PARES = ["BTCUSDT"]
 TIMEFRAMES = ["5m", "15m", "12h"]
 DIAS_LOTE_KLINES = {"5m": 30, "15m": 30, "12h": 180}
@@ -31,6 +31,9 @@ UMBRAL_REPARACION_COMPLETA = 24
 PAUSA_ENTRE_LOTES = 0.25
 PAUSA_SEGUNDOS = 1
 ANOS_HISTORIA = 3
+# La historia ya consolidada no se recalcula: cada corrida reconstruye solo la
+# cola reciente (klines + sentimiento + derivadas) y conserva el resto tal cual.
+DIAS_RECONSTRUCCION_COLA = 5
 # Inicio histórico fijo por timeframe (ISO 8601 UTC). Sustituye el cálculo de
 # ANOS_HISTORIA para ese tf. Alinea la profundidad entre símbolos cuando un
 # dataset nació con otra ventana: los maestros de 12h arrancan en 2023-05-20.
@@ -184,16 +187,15 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
     total_steps = (len(symbols) * (1 + len(TIMEFRAMES))) + (1 if exportar else 0)
     progress_banner = IngestionProgressBanner(total_steps=total_steps)
 
-    client = Client(API_KEY, API_SECRET)
-
     ahora_utc = datetime.now(timezone.utc)
     fecha_fin_ms = int(ahora_utc.timestamp() * 1000)
     fecha_inicio_global_ms = int((ahora_utc - timedelta(days=365 * ANOS_HISTORIA)).timestamp() * 1000)
     inicio_dia_ms = _inicio_dia_ms(ahora_utc)
 
     simbolos_procesados = []
-    
+
     try:
+        client = Client(API_KEY, API_SECRET)
         with requests.Session() as session:
             for symbol in symbols:
                 symbol_dir = base_data / symbol.lower()
@@ -224,22 +226,59 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 for tf in TIMEFRAMES:
                     progress_banner.update(f"[{symbol.upper()}] Procesando velas y sentimiento {tf}...", increment=0)
                     archivo_dataset = out_dir / f"dataset_analisis_{tf}.csv"
-                    df_old = consolidator.cargar_estado_klines(archivo_dataset)
-                    filas_previas = len(df_old)
+                    marcador_backfill = out_dir / f".reconstruir_dataset_{tf}"
+                    df_dataset_prev = consolidator.cargar_estado_klines(archivo_dataset, conservar_todas=True)
+                    filas_previas = len(df_dataset_prev)
                     inicio_historico_ms = _inicio_historico_ms(tf, ahora_utc)
 
+                    # La historia ya consolidada no se toca: solo se recalcula la
+                    # cola reciente. Si el dataset está vacío, no cubre el inicio
+                    # histórico o hay un backfill de sentimiento pendiente, se
+                    # reconstruye completo.
+                    if df_dataset_prev.empty:
+                        reconstruccion_completa = True
+                        min_ms = None
+                    else:
+                        min_ms = int(df_dataset_prev["open_time_ms"].min())
+                        reconstruccion_completa = min_ms > inicio_historico_ms + 86400000
+
+                    reconstruir_por_backfill = marcador_backfill.exists()
+                    reconstruir_dataset_completo = reconstruccion_completa or reconstruir_por_backfill
+
+                    if reconstruir_dataset_completo:
+                        df_hist = df_dataset_prev.iloc[0:0]
+                        df_old_tail = df_dataset_prev
+                        df_old = df_dataset_prev
+                    else:
+                        corte = int(
+                            df_dataset_prev["open_time_ms"].to_numpy().searchsorted(
+                                fecha_fin_ms - DIAS_RECONSTRUCCION_COLA * 86400000, side="left"
+                            )
+                        )
+                        df_hist = df_dataset_prev.iloc[:corte]
+                        df_old_tail = df_dataset_prev.iloc[corte:]
+                        # Una vela previa para no perder un hueco justo en el borde.
+                        df_old = df_dataset_prev.iloc[max(0, corte - 1):]
+
+                    # La descarga de klines se limita a la cola salvo en la
+                    # primera carga o cuando falta historia por cubrir.
+                    inicio_reconstruccion_ms = (
+                        inicio_historico_ms
+                        if reconstruccion_completa
+                        else fecha_fin_ms - DIAS_RECONSTRUCCION_COLA * 86400000
+                    )
+
                     rangos_relleno = []
-                    if df_old.empty:
+                    if df_dataset_prev.empty:
                         rangos = [(inicio_historico_ms, fecha_fin_ms)]
                     else:
-                        min_ms = int(df_old["open_time_ms"].min())
-                        max_ms = int(df_old["open_time_ms"].max())
-                        if min_ms > inicio_historico_ms + 86400000:
+                        max_ms = int(df_dataset_prev["open_time_ms"].max())
+                        if reconstruccion_completa and min_ms > inicio_historico_ms + 86400000:
                             rangos_relleno.append((inicio_historico_ms, min_ms))
                         huecos = [
                             (inicio_hueco, fin_hueco)
                             for inicio_hueco, fin_hueco in consolidator.detectar_huecos(df_old, tf)
-                            if inicio_hueco >= inicio_historico_ms and fin_hueco <= fecha_fin_ms
+                            if inicio_hueco >= inicio_reconstruccion_ms and fin_hueco <= fecha_fin_ms
                         ]
                         rangos_relleno.extend(huecos)
                         rangos = list(rangos_relleno)
@@ -250,24 +289,59 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     nuevos = []
                     for inicio_ms, fin_ms in rangos:
                         nuevos.extend(_obtener_klines_rango(client, symbol, tf, inicio_ms, fin_ms, logger))
-                    
+
                     df_nuevos = consolidator.normalizar_klines(nuevos)
                     filas_nuevas = len(df_nuevos)
-                    df_klines = consolidator.combinar_klines(df_old, df_nuevos)
-                    filas_incorporadas = max(0, len(df_klines) - filas_previas)
-                    filas_actualizadas = max(0, filas_nuevas - filas_incorporadas)
+                    df_klines_tail = consolidator.combinar_klines(df_old_tail, df_nuevos)
 
                     df_sent_old = consolidator.cargar_master_sentimiento(out_dir, tf)
                     rangos_sent, recuperacion_sent = _planificar_rangos_sentimiento(symbol, tf, df_sent_old, ahora_utc, inicio_dia_ms, logger)
                     metricas, peticiones_sent = _obtener_sentimiento(session, API_KEY, symbol, tf, rangos_sent, logger)
-                    
+
                     df_sent, stats_sent = consolidator.actualizar_master_sentimiento(
                         symbol, tf, metricas, out_dir, logger, fecha_procesamiento, df_old=df_sent_old
                     )
 
-                    df_dataset = consolidator.construir_dataset(symbol, df_klines, df_sent, df_fund, fecha_procesamiento)
-                    if not df_dataset.empty:
-                        consolidator.guardar_dataset(df_dataset, out_dir, tf)
+                    if reconstruir_dataset_completo or df_sent.empty:
+                        df_sent_tail = df_sent
+                    else:
+                        pos_sent = int(
+                            df_sent["timestamp"].to_numpy().searchsorted(
+                                inicio_reconstruccion_ms, side="left"
+                            )
+                        )
+                        df_sent_tail = df_sent.iloc[pos_sent:]
+
+                    df_dataset_tail = consolidator.construir_dataset(
+                        symbol, df_klines_tail, df_sent_tail, df_fund, fecha_procesamiento
+                    )
+
+                    if df_dataset_tail.empty:
+                        # Sin cola nueva: conservar el dataset anterior sin reescribirlo.
+                        df_dataset = df_dataset_prev
+                        escribio_dataset = False
+                    else:
+                        df_dataset = consolidator.concatenar_dataset(df_hist, df_dataset_tail)
+                        escribio_dataset = True
+
+                    if escribio_dataset and not df_dataset.empty:
+                        _, uso_truncado = consolidator.guardar_dataset_incremental(
+                            df_dataset, df_dataset_tail, out_dir, tf,
+                            len(df_hist), filas_previas, logger=logger,
+                        )
+                        if uso_truncado:
+                            logger.info(
+                                f"[DATASET] {symbol} {tf}: cola reemplazada "
+                                "con truncado+append (historia intacta)."
+                            )
+                        if reconstruir_por_backfill:
+                            marcador_backfill.unlink(missing_ok=True)
+                            logger.info(
+                                f"[{symbol.upper()}] {tf}: backfill de sentimiento "
+                                "propagado al dataset."
+                            )
+                        filas_incorporadas = max(0, len(df_dataset) - filas_previas)
+                        filas_actualizadas = max(0, filas_nuevas - filas_incorporadas)
                         consolidator.auditar_dataset(
                             logger, symbol, tf, filas_previas, filas_nuevas, df_dataset,
                             incorporadas=filas_incorporadas,
@@ -275,7 +349,11 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                             hubo_relleno=hubo_relleno,
                         )
 
-                    del df_old, df_nuevos, df_klines, df_sent_old, df_sent, df_dataset
+                    del (
+                        df_dataset_prev, df_hist, df_old_tail, df_old, df_nuevos,
+                        df_klines_tail, df_sent_old, df_sent, df_sent_tail,
+                        df_dataset_tail, df_dataset,
+                    )
                     gc.collect()
 
                     progress_banner.update(f"[{symbol.upper()}] Finalizado {tf}.", increment=1)
@@ -287,7 +365,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 gc.collect()
 
         if exportar:
-            progress_banner.update("Exportando snapshots compactos de BTC...", increment=0)
+            progress_banner.update("Exportando snapshots compactos...", increment=0)
             try:
                 resultados = export_outputs.ejecutar_exportacion(
                     data_dir=base_data,
@@ -295,11 +373,17 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     timeframes=TIMEFRAMES,
                     ahora_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
                 )
-                logger.info(f"[ETL] Exportación BTC finalizada: {len(resultados)} archivos en {OUTPUTS_DIR}")
+                logger.info(f"[ETL] Exportación de snapshots finalizada: {len(resultados)} archivos en {OUTPUTS_DIR}")
                 progress_banner.update("Exportación finalizada.", increment=1)
             except Exception:
                 logger.exception("[ETL] La exportación para IA falló.")
                 return False
+
+    except requests.exceptions.ConnectionError as e:
+        # Sin red no se reintenta: se aborta la corrida con un mensaje legible
+        # en lugar del traceback de urllib3/requests.
+        logger.error("[ETL] Sin conectividad con Binance; se aborta la corrida: %s", e)
+        return False
 
     finally:
         # Cerrar siempre el banner gráfico al concluir la ingesta

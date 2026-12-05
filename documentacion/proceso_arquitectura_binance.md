@@ -6,7 +6,7 @@
 
 ETL de futuros perpetuos USDⓈ-M de Binance.
 
-- Símbolos: `BNBUSDT`, `ETHUSDT`, `XRPUSDT`, `SOLUSDT`, `BTCUSDT`.
+- Símbolos: `BNBUSDT`, `ETHUSDT`, `XRPUSDT`, `SOLUSDT`, `BTCUSDT`, `ZECUSDT`.
 - Timeframes: `5m`, `15m`, `12h`.
 - Fuente: API REST de Binance Futures.
 - Persistencia: 7 CSV por símbolo en `outputs/data/<símbolo>/consolidado/`.
@@ -23,7 +23,7 @@ ETL de futuros perpetuos USDⓈ-M de Binance.
 | Extracción | `fetcher_02.py` | Datos en memoria |
 | Consolidación | `data_consolidator_03.py` | Datasets y maestros |
 | Persistencia | `core_storage_04.py` | CSV atómicos |
-| Exportación | `export_outputs_05.py` | Snapshots de BTC |
+| Exportación | `export_outputs_05.py` | Snapshots por símbolo |
 | Automatización | `automatizacion_gemini/` | Chrome/Gemini; no transforma datos |
 | Respaldo manual | `recovery_vision_06.py` | Klines históricas desde Binance Vision |
 
@@ -66,6 +66,8 @@ Ejecuta dos fases:
 ### 4.2 `ingestion_orchestrator_01.py`
 
 - Historia: 3 años. Sentimiento: ventana de retención de 28 días.
+- Reconstrucción incremental: conserva la historia anterior a los últimos 5 días y solo recalcula la cola de cada dataset. El maestro de sentimiento usa `append` cuando las filas nuevas van al final y el solape no cambia valores; si no, se reescribe completo.
+- Cadencia: BTC cada hora; `BNB`, `ETH`, `XRP`, `SOL` y `ZEC` a las 10, 16 y 23 (hora local). El timer sigue siendo horario y `launcher.sh` decide los símbolos.
 - Lotes: Klines de 30 días (`5m`/`15m`) o 180 días (`12h`); funding de 300 días; sentimiento de 480 puntos.
 - Pausas: 1 s entre lotes de Klines/funding; 0.25 s entre lotes de sentimiento.
 - Omite un símbolo si hay locks `.~lock.*#` en su carpeta `consolidado/`.
@@ -92,8 +94,8 @@ Ejecuta dos fases:
 ### Klines
 
 - `normalizar_klines()`: convierte tipos, deduplica por `open_time_ms` y ordena.
-- `cargar_estado_klines()`: lee el dataset operativo y conserva Klines más `fecha_procesamiento`.
-- `combinar_klines()`: agrega solo filas con `open_time_ms > max` existente.
+- `cargar_estado_klines(conservar_todas=False)`: lee el dataset operativo. Con `conservar_todas=True` mantiene las columnas de sentimiento/funding para reconstruir solo la cola sin perder la historia.
+- `combinar_klines()`: upsert por `open_time_ms`; la fila nueva manda, rellena huecos y refresca velas ya escritas.
 - No existe maestro de Klines.
 
 ### Funding
@@ -105,8 +107,9 @@ Ejecuta dos fases:
 
 - `_normalizar_metricas_sentimiento()`: renombra las cinco métricas y las une por `timestamp` con `outer merge`.
 - `_preparar_master_sentimiento()`: metadatos, tipos y esquema de 21 columnas.
-- `actualizar_master_sentimiento()`: upsert por `timestamp`; el dato nuevo rellena nulos y no borra valores previos.
+- `actualizar_master_sentimiento()`: upsert por `timestamp`; el dato nuevo rellena nulos y no borra valores previos. Si todo lo nuevo va después del último `timestamp` y el solape no cambia valores, hace `append`; en caso contrario reescribe el maestro completo.
 - Reparación de huecos: por timestamps faltantes y por filas con columnas obligatorias vacías. Si hay más de 24 huecos dispersos, se re-barre la ventana de 28 días.
+- Backfill de Vision: si `metrics_vision_07.py` cambia el maestro, deja `.reconstruir_dataset_<tf>`; la siguiente corrida reconstruye el dataset completo de ese timeframe y elimina el marcador.
 
 ### Dataset
 
@@ -117,6 +120,10 @@ Ejecuta dos fases:
 3. `merge` exacto de sentimiento por `open_time_ms = timestamp`.
 4. `merge_asof` retrospectivo de funding.
 5. Reindexado a 42 columnas.
+
+`concatenar_dataset()` une la historia inmutable (anterior a 5 días) con la cola recalculada. El orquestador corta en `fecha_fin - 5 días`; solo reconstruye todo si el dataset está vacío, no cubre el inicio histórico o hay un marcador de backfill pendiente.
+
+`guardar_dataset_incremental()` trunca el CSV en el borde de la historia y añade solo la cola. Antes valida cabecera, número de filas y primera vela de la cola; si algo no coincide, cae a `guardar_dataset()` (reescritura completa). Evita reescribir ~160 MB por corrida.
 
 ### Lectura
 
@@ -136,13 +143,15 @@ outputs/data/<símbolo>/consolidado/
 ```
 
 - `core_storage_04.escribir_csv()` escribe `.tmp` y reemplaza con `os.replace()`.
+- `core_storage_04.agregar_csv()` añade filas al final validando la cabecera; si no coincide, el llamador cae a una reescritura completa.
+- `core_storage_04.reemplazar_cola_csv()` trunca en el borde de la historia y añade la cola; valida cabecera, total de filas y primera vela. Si algo no encaja, el llamador reescribe completo.
 - El estado se infiere del máximo de `open_time_ms`, `fundingTime` y `timestamp`.
 - No hay checkpoints JSON ni maestros de Klines.
 
 ## 8. Exportación: `export_outputs_05.py`
 
-- Solo exporta `BTCUSDT`; ningún otro símbolo genera carpeta en `outputs/`.
-- Origen: `outputs/data/btcusdt/consolidado/dataset_analisis_<tf>.csv`.
+- Exporta `BTCUSDT` (prefijo `Bitcoin_`) en `outputs/btcusdt/`.
+- Origen: `outputs/data/<símbolo>/consolidado/dataset_analisis_<tf>.csv`.
 - Lee encabezado y cola del CSV: ventana inicial de 1 MiB ampliada hasta reunir las filas necesarias.
 - Ordena por `open_time_ms`, excluye la vela en formación y las filas finales sin `taker_buy_sell_ratio`.
 - Conserva las últimas N filas:
@@ -155,11 +164,11 @@ outputs/data/<símbolo>/consolidado/
 
 - Proyecta las 18 columnas de `COLUMNAS_COMPACTAS` y registra las ausentes en el log.
 - Escribe con `.tmp` + `os.replace()`.
-- Nombre: `Bitcoin_<DDMM>_<HHMM>_<minutos>.csv`; `DDMM_HHMM` en `America/Mexico_City` al exportar.
+- Nombre: `<Prefijo>_<DDMM>_<HHMM>_<minutos>.csv` (`Bitcoin_`); `DDMM_HHMM` en `America/Mexico_City` al exportar.
 - `fecha_local` se recalcula desde `open_time_ms`: CDMX en 5m/15m y UTC en 12h, sin sufijo de offset. El dataset completo sí conserva el offset.
-- Antes de exportar elimina snapshots previos que cumplen `^(data_\d{6}|Bitcoin_\d{4}_\d{4})_(5|15|720)\.csv$`. Si falta el dataset de BTC, la carpeta queda vacía.
+- Antes de exportar elimina snapshots previos que cumplen `^(data_\d{6}|<Prefijo>_\d{4}_\d{4})_(5|15|720)\.csv$`. Si falta el dataset de BTC, su carpeta queda vacía.
 - Sin muestreo: el recorte es por número de filas.
-- CLI: `--data-dir`, `--out-dir`, `--timeframes` y `--incluir-vela-en-formacion`.
+- CLI: `--data-dir`, `--out-dir`, `--timeframes`, `--symbols` y `--incluir-vela-en-formacion`.
 
 ## 9. Automatización Gemini: `automatizacion_gemini/`
 
@@ -208,15 +217,16 @@ Flujo:
 - `gui_countdown_00.py`: 10 s. Códigos: `0` completo, `1` cancelar, `2` solo ingesta, `3` timeout (solo ingesta). El launcher solo traduce `0` a `--con-ui`.
 - `gui_progress_banner_0.py`: Tkinter con `multiprocessing.Queue`, actualización cada 100 ms y ventana topmost.
 - Logs: `logs/pipeline.log`; `launcher.sh` redirige stdout y stderr.
-- Timer de systemd: unidades en `linux_services/`; ejecución horaria con retardo aleatorio de 20 s.
+- Timer de systemd: unidades en `linux_services/`; se dispara cada hora con retardo aleatorio de 20 s. `launcher.sh` decide los símbolos: BTC en todas las horas y el resto de pares a las 10, 16 y 23.
 
 ## 11. Límites y deuda técnica
 
 | Tema | Estado |
 |---|---|
 | Ruta de datos | Toda la persistencia usa `outputs/data/`, incluido `recovery_vision_06.py`. |
-| Huecos de Klines | Se solicitan, pero `combinar_klines()` descarta timestamps ≤ máximo. |
+| Huecos de Klines | Se solicitan y `combinar_klines()` los rellena con upsert; ya no se descartan. |
 | Última vela | Puede persistir parcial por el rezago del taker; se repara en la corrida siguiente. |
+| Costo por corrida | Se acota reconstruyendo solo la cola de 5 días y con `append` del maestro de sentimiento. |
 | Snapshot | La limpieza inicial es destructiva: si la exportación falla después, no quedan snapshots. |
 | Snapshots históricos | Solo se conserva la última corrida; dos corridas en el mismo minuto se sobrescriben. |
 | Símbolos del snapshot | Solo BTC. |
