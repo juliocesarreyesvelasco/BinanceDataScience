@@ -8,6 +8,9 @@ MAIN_SCRIPT="$BOT_DIR/orchestrator_01.py"
 GUI_SCRIPT="$BOT_DIR/gui_countdown_00.py"
 UNIFIED_LOG="$BOT_DIR/logs/pipeline.log"
 
+# Horas locales en las que se ingieren las alts (el resto: solo BTC).
+HORAS_ALTS="10 16 21"
+
 mkdir -p "$BOT_DIR/logs"
 exec >> "$UNIFIED_LOG" 2>&1
 
@@ -65,34 +68,22 @@ if [ -f "$REQ_FILE" ]; then
     fi
 fi
 
-# 3. INTERFAZ GRÁFICA: Cuenta regresiva (selección de modo)
-EXTRA_FLAGS=""
+# 3. INTERFAZ GRÁFICA: Cuenta regresiva con opción de cancelar
 echo "[GUI] Evaluando disponibilidad de pantalla para cuenta regresiva..."
 if [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
     "$VENV_DIR/bin/python3" "$GUI_SCRIPT"
     GUI_CODE=$?
 
-    # --con-ui SOLO se activa con el clic explícito en "Iniciar Todo" (código 0).
     case "$GUI_CODE" in
         0)
-            echo "[INFO] Modo seleccionado: INGESTA COMPLETA + GEMINI."
-            EXTRA_FLAGS="--con-ui"
+            echo "[INFO] Iniciando ingesta de datos."
             ;;
         1)
             echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
             exit 0
             ;;
-        2)
-            echo "[INFO] Modo seleccionado: SOLO INGESTA DE DATOS (Saltando automatización Gemini)."
-            EXTRA_FLAGS=""
-            ;;
-        3)
-            echo "[INFO] Sin selección (tiempo agotado). Se ejecuta SOLO INGESTA, sin Gemini."
-            EXTRA_FLAGS=""
-            ;;
         *)
-            echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se omite Gemini por seguridad."
-            EXTRA_FLAGS=""
+            echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se ejecuta la ingesta."
             ;;
     esac
 else
@@ -100,15 +91,19 @@ else
 fi
 
 # 3.b Cadencia por símbolo (solo bajo systemd).
-#     A las 10, 16 y 23 se ingieren todos los pares; en el resto de horas solo
-#     BTC, que es el que alimenta los snapshots de Gemini. Las ejecuciones
-#     manuales (sin INVOCATION_ID) siguen procesando todos los pares.
+#     BTC se ingiere cada hora; las alts, solo en HORAS_ALTS. Las ejecuciones
+#     manuales (sin INVOCATION_ID) procesan todos los pares.
 SCHEDULE_FLAGS=""
 if [ -n "${INVOCATION_ID:-}" ]; then
     HOUR=$(date +%H)
-    case "$HOUR" in
-        10|16|23) ;;
-        *) SCHEDULE_FLAGS="--symbols BTCUSDT" ;;
+    case " $HORAS_ALTS " in
+        *" $HOUR "*)
+            echo "[SCHEDULE] Ventana de alts ($HOUR): se procesan todos los pares."
+            ;;
+        *)
+            SCHEDULE_FLAGS="--symbols BTCUSDT"
+            echo "[SCHEDULE] Fuera de ventana de alts ($HOUR): solo BTCUSDT."
+            ;;
     esac
 fi
 
@@ -120,8 +115,8 @@ if ! "$VENV_DIR/bin/python3" -m py_compile "$MAIN_SCRIPT"; then
 fi
 
 # 5. Ejecución del orquestador maestro
-echo "[RUN] Ejecutando orquestador maestro con flags: ${EXTRA_FLAGS:-ninguno}${SCHEDULE_FLAGS:+ $SCHEDULE_FLAGS}..."
-"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $EXTRA_FLAGS $SCHEDULE_FLAGS
+echo "[RUN] Ejecutando orquestador maestro${SCHEDULE_FLAGS:+ con flags: $SCHEDULE_FLAGS}..."
+"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $SCHEDULE_FLAGS
 
 EXIT_CODE=$?
 if [ $EXIT_CODE -eq 0 ]; then

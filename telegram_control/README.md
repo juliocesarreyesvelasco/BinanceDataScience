@@ -1,8 +1,7 @@
 # Bot de control Telegram
 
 Proceso **independiente** del pipeline. Tiene su propio venv, dependencias,
-log y servicio systemd. No importa código de `data_ingestion/` ni de
-`automatizacion_gemini/`.
+log y servicio systemd. No importa código de `data_ingestion/`.
 
 ```
 telegram_control/
@@ -20,7 +19,7 @@ telegram_control/
 `../logs/pipeline.lock` (flock). Lo usan:
 
 - `launcher.sh` (timer horario y ejecuciones manuales);
-- `control_orchestrator_01.py` (botones del bot).
+- `control_orchestrator_01.py` (botón del bot).
 
 Así nunca hay dos ETL escribiendo los mismos maestros. El bot no toca el venv
 del pipeline: lo invoca como subproceso con `../venv/bin/python`.
@@ -64,9 +63,8 @@ journalctl -u binance-telegram-bot.service -n 100 --no-pager
 
 ## Uso en Telegram
 
-- `/menu` o `/start`: muestra los dos botones persistentes.
-- `📥 Solo ingesta`: ejecuta `orchestrator_01.py` (sin Gemini).
-- `🤖 Ingesta + Gemini`: ejecuta `orchestrator_01.py --con-ui`.
+- `/menu` o `/start`: muestra el botón persistente.
+- `📥 Ejecutar ingesta`: lanza `orchestrator_01.py`.
 - `/estado`: indica si hay una ejecución y la última línea del log.
 
 Solo responde a `TELEGRAM_CONTROL_CHAT_ID`. Cualquier otro chat se ignora.
@@ -78,19 +76,12 @@ Solo responde a `TELEGRAM_CONTROL_CHAT_ID`. Cualquier otro chat se ignora.
 - Log único: `telegram_control/logs/telegram.log`. No se crean logs por corrida.
 - `.env` del bot es independiente del `.env` raíz. Si rotas el token, actualiza
   también `telegram_control/.env`.
-- `--con-ui` requiere sesión X11 activa y Chrome con la sesión de Gemini ya
-  iniciada. Si el servicio arranca antes del login, el bot sigue escuchando pero
-  la fase Gemini se omitirá hasta que haya pantalla.
-- El service fija `DISPLAY=:0` y `XAUTHORITY=/home/julioc/.Xauthority`. Si tu
-  sesión usa otro display (por ejemplo XWayland en `:1`), ajusta esas dos
-  variables en `systemd/binance-telegram-bot.service`.
 - Por `KillMode=process`, si detienes o reinicias el servicio mientras corre un
   pipeline, el pipeline continúa. El bot nuevo detectará el lock ocupado.
 - El orquestador se puede probar sin Telegram:
 
 ```bash
 venv/bin/python control_orchestrator_01.py --dry-run --mode ingest
-venv/bin/python control_orchestrator_01.py --dry-run --mode full
 ```
 
 ## Desinstalación

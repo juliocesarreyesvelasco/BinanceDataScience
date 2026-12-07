@@ -1,6 +1,6 @@
 # Ingesta de datos — visión de negocio
 
-> Arquitectura: `proceso_arquitectura_binance.md`. Campos y linaje: `diccionario_datos.md`. Interpretación: `motor_cuantitativo_de_microestructura.md` y `ciclos_de_microestructura_y_fases_del_mercado.md`.
+> Arquitectura: `proceso_arquitectura_binance.md`. Interpretación: `ideas/motor_cuantitativo_de_microestructura.md` e `ideas/ciclos_de_microestructura_y_fases_del_mercado.md`.
 
 ## 1. Qué produce
 
@@ -8,8 +8,9 @@ Datos públicos de futuros perpetuos de Binance listos para analizar microestruc
 
 - 6 activos: BNB, ETH, XRP, SOL, BTC y ZEC.
 - 3 temporalidades: 5m, 15m y 12h.
-- Cobertura: 3 años de precio y funding; 12h alineado desde 2023-05-20 en todos los activos; sentimiento histórico desde el inicio de cada dataset (12h desde 2023-05-20, 15m desde 2023-10-17/11-12, 5m desde 2023-11-01/11-12) más 28 días de API que se siguen acumulando.
-- Dos productos: historia completa para investigación y snapshots recientes de BTC para análisis asistido por IA.
+- Cadencia: BTC cada hora; el resto a las 10, 16 y 21 (hora local). Los snapshots compactos se exportan solo para BTC, independientemente de la cadencia de ingesta.
+- Cobertura: 3 años de precio y funding; sentimiento histórico desde el inicio de cada dataset más 28 días de API.
+- Dos productos: historia completa para investigación y snapshots recientes de BTC para análisis asistido por IA. **No se ejecuta ninguna acción automática sobre esos snapshots.**
 
 ## 2. Preguntas que responde
 
@@ -74,21 +75,22 @@ Conservan la historia completa y alimentan el estado incremental.
 
 #### Actualización incremental
 
-Cada corrida no reconstruye los 3 años de historia:
+Cada corrida reconstruye solo la cola reciente:
 
-- **Dataset:** conserva tal cual las filas anteriores a los últimos 5 días y solo reconstruye la cola (klines + sentimiento + derivadas + funding) de esos 5 días. Si el dataset está vacío o no cubre el inicio histórico, se reconstruye completo (primera carga o backfill). Al guardar, reemplaza solo la cola del CSV (truncado + append) cuando el archivo conserva exactamente la historia; si la cabecera, el número de filas o la primera vela no coinciden, reescribe completo.
-- **Sentimiento:** cuando las filas nuevas son estrictamente posteriores al último `timestamp` y el solape re-consultado no cambia valores, se hace `append` al maestro; si hay actualizaciones o huecos en medio, se reescribe completo.
-- Esto mantiene acotado el costo por corrida aunque la historia siga creciendo.
+- **Dataset:** conserva la historia anterior a 5 días y recalcula la cola. Al guardar, trunca el CSV en el borde y añade la cola (~0,2 s frente a ~20 s de reescritura); si la cabecera, el número de filas o la primera vela no coinciden, reescribe completo.
+- **Sentimiento:** `append` si las filas nuevas van al final y el solape no cambia valores; si hay cambios o huecos, reescribe el maestro.
+- **Backfill:** `metrics_vision_07.py` deja `.reconstruir_dataset_<tf>` cuando cambia el maestro; la siguiente corrida reconstruye ese dataset completo y borra el marcador.
+- La primera carga o un dataset incompleto se reconstruyen completos.
 
 #### Backfill histórico de sentimiento
 
 `data_ingestion/metrics_vision_07.py` antepone la historia de sentimiento que la
-API ya no sirve (solo conserva 30 días). Es un proceso manual, independiente del
-ETL programado:
+API ya no sirve (~30 días; el ETL usa una ventana de 28). Es un proceso manual,
+independiente del ETL programado:
 
 ```bash
 venv/bin/python data_ingestion/metrics_vision_07.py --dry-run   # plan sin descargar
-venv/bin/python data_ingestion/metrics_vision_07.py              # 5 símbolos
+venv/bin/python data_ingestion/metrics_vision_07.py              # 6 símbolos
 venv/bin/python data_ingestion/metrics_vision_07.py --symbols BTCUSDT --timeframes 12h
 ```
 
@@ -100,7 +102,7 @@ venv/bin/python data_ingestion/metrics_vision_07.py --symbols BTCUSDT --timefram
 - Es idempotente: una segunda corrida no descarga ni reescribe nada.
 - Los ZIP se cachean en `outputs/data/<símbolo>/raw/binance_vision/metrics/`.
 - Si Vision no publicó un timestamp (p. ej. el hueco del 2024-02-16), el maestro conserva el hueco: no se inventan filas.
-- Cuando el backfill cambia el maestro, deja un marcador `.reconstruir_dataset_<tf>` en `consolidado/`. La siguiente corrida del ETL reconstruye el dataset completo de ese timeframe (no solo la cola), propaga los datos históricos y elimina el marcador. Las corridas normales no pagan ese costo.
+- Si cambia el maestro, deja `.reconstruir_dataset_<tf>`; la siguiente corrida propaga la historia al dataset y elimina el marcador.
 - No ejecutarlo mientras corre el pipeline programado: ambos reescriben los maestros y el backfill podría pisar la cola recién capturada.
 
 ### Snapshots de BTC
@@ -121,10 +123,6 @@ En `outputs/btcusdt/` se generan snapshots de BTC (`Bitcoin_`).
 - Se excluye la vela en formación y las filas finales sin taker.
 - Se lee solo la cola del dataset.
 - La limpieza inicial elimina los snapshots previos de los tres timeframes de BTC.
-
-### Paso opcional de Gemini
-
-Con `--con-ui`, abre Chrome, entra al cuaderno `TradingBitcoin`, selecciona la conversación de análisis y adjunta el snapshot de 5m más reciente. No lee ni transforma datos; su fallo no invalida la ingesta. Detalle: `proceso_arquitectura_binance.md`, sección 9.
 
 ## 7. Cobertura
 
@@ -184,6 +182,5 @@ Con `--con-ui`, abre Chrome, entra al cuaderno `TradingBitcoin`, selecciona la c
 ## 11. Referencias
 
 - `documentacion/proceso_arquitectura_binance.md`
-- `documentacion/diccionario_datos.md`
-- `motor_cuantitativo_de_microestructura.md`
+- `documentacion/ideas/`
 - `ciclos_de_microestructura_y_fases_del_mercado.md`

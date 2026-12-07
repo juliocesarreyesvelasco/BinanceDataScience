@@ -1,6 +1,6 @@
 # Motor cuantitativo de microestructura
 
-> Marco de lectura para los snapshots de 5m y 15m. No ejecuta órdenes ni sustituye validación estadística. Variables: `diccionario_datos.md`.
+> Marco de lectura para los snapshots de 5m y 15m. No ejecuta órdenes ni sustituye validación estadística. Variables: `../proceso_arquitectura_binance.md`.
 
 ## 1. Variables
 
@@ -82,7 +82,7 @@ $$ \rho(P, R_w) = \frac{\text{cov}(P, R_w)}{\sigma_P \sigma_{R_w}} $$
 
 ## 6. Protocolo de uso
 
-1. Adjuntar los snapshots de 15m y 5m.
+1. Usar los snapshots de 15m y 5m.
 2. Pedir la aplicación de la matriz sobre los últimos 10 registros.
 3. Cruzar $\Delta$, umbrales y flujo neto; emitir un veredicto direccional con los datos usados.
 

@@ -1,8 +1,8 @@
 """control_orchestrator_01.py: Coordina ejecuciones del pipeline para el bot de Telegram.
 
 Este módulo es deliberadamente independiente del pipeline: no importa nada de
-`data_ingestion/` ni de `automatizacion_gemini/`. Solo invoca el orquestador
-existente como subproceso y comparte con él el lock `logs/pipeline.lock`.
+`data_ingestion/`. Solo invoca el orquestador existente como subproceso y
+comparte con él el lock `logs/pipeline.lock`.
 """
 
 from __future__ import annotations
@@ -27,8 +27,7 @@ LOCK_FILE = PROJECT_ROOT / "logs" / "pipeline.lock"
 LOG_FILE = CONTROL_DIR / "logs" / "telegram.log"
 
 MODES = {
-    "ingest": {"label": "solo ingesta", "flags": []},
-    "full": {"label": "ingesta + Gemini", "flags": ["--con-ui"]},
+    "ingest": {"label": "ingesta", "flags": []},
 }
 
 LOGGER = logging.getLogger("telegram_control.orchestrator")

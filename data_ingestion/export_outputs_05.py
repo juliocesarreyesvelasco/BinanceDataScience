@@ -1,4 +1,4 @@
-"""export_outputs_05.py: Genera snapshots compactos por símbolo para análisis con IA."""
+"""export_outputs_05.py: Genera snapshots compactos de BTC para análisis externo."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def _normalizar_fecha_local(df: pd.DataFrame, tf: str) -> pd.DataFrame:
     """Fija la zona del snapshot: CDMX para 5m/15m y UTC para 12h.
 
     Se escribe sin sufijo de offset (`-06:00`/`+00:00`) a propósito: visores como
-    Google Sheets, Gemini o algunos parsers reconocen el offset y convierten el
+    Google Sheets o algunos parsers reconocen el offset y convierten el
     instante a su propia zona, mostrando una hora que no es la del archivo.
     Sin offset, la cadena se lee tal cual.
     """

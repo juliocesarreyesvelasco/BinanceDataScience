@@ -1,4 +1,4 @@
-"""telegram_bot_01.py: Bot de control con menú persistente de dos botones.
+"""telegram_bot_01.py: Bot de control con menú persistente.
 
 Se ejecuta en su propio venv (`telegram_control/venv`) y no importa código del
 pipeline. Solo usa `control_orchestrator_01` para lanzarlo como subproceso.
@@ -34,11 +34,10 @@ try:
 except ValueError as exc:
     raise SystemExit(f"[ERROR] TELEGRAM_CONTROL_CHAT_ID no es numérico: {exc}") from exc
 
-BTN_INGEST = "📥 Solo ingesta"
-BTN_FULL = "🤖 Ingesta + Gemini"
+BTN_INGEST = "📥 Ejecutar ingesta"
 
 MENU = ReplyKeyboardMarkup(
-    [[KeyboardButton(BTN_INGEST), KeyboardButton(BTN_FULL)]],
+    [[KeyboardButton(BTN_INGEST)]],
     resize_keyboard=True,
     is_persistent=True,
     input_field_placeholder="Elige una opción",
@@ -120,10 +119,6 @@ async def on_ingest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _start_job(update, context, "ingest")
 
 
-async def on_full(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _start_job(update, context, "full")
-
-
 async def _post_init(application: Application) -> None:
     try:
         await application.bot.send_message(
@@ -150,7 +145,6 @@ def main() -> int:
     application.add_handler(CommandHandler(["start", "menu"], cmd_menu, filters=chat_filter))
     application.add_handler(CommandHandler("estado", cmd_estado, filters=chat_filter))
     application.add_handler(MessageHandler(filters.Text([BTN_INGEST]) & chat_filter, on_ingest))
-    application.add_handler(MessageHandler(filters.Text([BTN_FULL]) & chat_filter, on_full))
 
     LOGGER.info("Bot de control iniciado; escuchando en long polling.")
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)

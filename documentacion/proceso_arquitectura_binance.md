@@ -1,6 +1,6 @@
 # Arquitectura — BinanceDataScience
 
-> Documentos relacionados: `ingesta_datos.md` (negocio), `diccionario_datos.md` (campos y linaje), `motor_cuantitativo_de_microestructura.md` y `ciclos_de_microestructura_y_fases_del_mercado.md` (interpretación).
+> Documentos relacionados: `ingesta_datos.md` (negocio) e `ideas/motor_cuantitativo_de_microestructura.md` (interpretación de los snapshots).
 
 ## 1. Alcance
 
@@ -11,63 +11,57 @@ ETL de futuros perpetuos USDⓈ-M de Binance.
 - Fuente: API REST de Binance Futures.
 - Persistencia: 7 CSV por símbolo en `outputs/data/<símbolo>/consolidado/`.
 - Exportación: snapshots de BTC en `outputs/btcusdt/`.
-- UI opcional: Chrome/Gemini con `--con-ui`.
-- Fuera de alcance: Binance Vision automático, liquidaciones forzadas, order book y ejecución de órdenes.
+- Fuera de alcance: liquidaciones forzadas, order book y ejecución de órdenes.
 
 ## 2. Capas
 
 | Capa | Módulos | Salida |
 |---|---|---|
-| Presentación | `launcher.sh`, `gui_countdown_00.py`, `data_ingestion/gui_progress_banner_0.py` | Selección de modo y progreso |
+| Presentación | `launcher.sh`, `gui_countdown_00.py`, `data_ingestion/gui_progress_banner_0.py` | Inicio diferido y progreso |
 | Orquestación | `orchestrator_01.py`, `ingestion_orchestrator_01.py` | Coordinación y deltas |
 | Extracción | `fetcher_02.py` | Datos en memoria |
 | Consolidación | `data_consolidator_03.py` | Datasets y maestros |
-| Persistencia | `core_storage_04.py` | CSV atómicos |
+| Persistencia | `core_storage_04.py` | CSV atómicos y append |
 | Exportación | `export_outputs_05.py` | Snapshots por símbolo |
-| Automatización | `automatizacion_gemini/` | Chrome/Gemini; no transforma datos |
-| Respaldo manual | `recovery_vision_06.py` | Klines históricas desde Binance Vision |
+| Respaldo manual | `recovery_vision_06.py`, `metrics_vision_07.py` | Klines y sentimiento históricos desde Binance Vision |
+| Control remoto | `telegram_control/` | Lanzamiento desde Telegram |
 
 ## 3. Topología
 
 ```text
 launcher.sh
-  ├── gui_countdown_00.py
+  ├── gui_countdown_00.py          (10 s; cancelar detiene el proceso)
   ├── valida entorno y dependencias
   └── orchestrator_01.py
         ├── ingestion_orchestrator_01.py
         │     ├── fetcher_02.py
         │     ├── data_consolidator_03.py
         │     └── core_storage_04.py
-        ├── export_outputs_05.py
-        └── automatizacion_gemini/   (opcional)
+        └── export_outputs_05.py
 ```
+
+`telegram_control/` es independiente: invoca `orchestrator_01.py` como subproceso y comparte `logs/pipeline.lock`.
 
 ## 4. Orquestadores
 
 ### 4.1 `orchestrator_01.py`
 
-Ejecuta dos fases:
-
-1. **ETL:** delega en `ingestion_orchestrator_01.ejecutar_pipeline()`.
-2. **UI opcional:** solo con `--con-ui`, X11 alcanzable y exportación activa, ejecuta `browser_orchestrator_01.ejecutar_flujo_browser()`.
+Delega en `ingestion_orchestrator_01.ejecutar_pipeline()`. No tiene fases adicionales ni dependencia de pantalla.
 
 | Flag | Efecto |
 |---|---|
 | `--symbols` | Limita los símbolos. |
 | `--data-dir` | Cambia la base de datos de ingesta; la exportación sigue escribiendo en `outputs/`. |
-| `--sin-export` | Omite exportación y UI. |
-| `--con-ui` | Ejecuta Chrome/Gemini al terminar la ingesta. |
-| `--sin-ui` | Oculto; compatibilidad. |
+| `--sin-export` | Omite la exportación. |
 
 - Si no se procesa ningún símbolo, termina con código 1.
-- La comprobación X11 usa `xset q` con `DISPLAY` y `XAUTHORITY`.
-- `--con-ui` sin exportación no lanza Chrome.
+- El logging se configura una vez en `setup_master_logger()` con `force=True`.
 
 ### 4.2 `ingestion_orchestrator_01.py`
 
 - Historia: 3 años. Sentimiento: ventana de retención de 28 días.
-- Reconstrucción incremental: conserva la historia anterior a los últimos 5 días y solo recalcula la cola de cada dataset. El maestro de sentimiento usa `append` cuando las filas nuevas van al final y el solape no cambia valores; si no, se reescribe completo.
-- Cadencia: BTC cada hora; `BNB`, `ETH`, `XRP`, `SOL` y `ZEC` a las 10, 16 y 23 (hora local). El timer sigue siendo horario y `launcher.sh` decide los símbolos.
+- Incremental: conserva la historia anterior a 5 días y recalcula solo la cola. Sentimiento con `append` si el solape no cambia; si no, reescribe.
+- Cadencia: BTC cada hora; el resto (`BNB`, `ETH`, `XRP`, `SOL`, `ZEC`) a las 10, 16 y 21 (hora local). El timer es horario; `launcher.sh` decide los símbolos con `HORAS_ALTS`.
 - Lotes: Klines de 30 días (`5m`/`15m`) o 180 días (`12h`); funding de 300 días; sentimiento de 480 puntos.
 - Pausas: 1 s entre lotes de Klines/funding; 0.25 s entre lotes de sentimiento.
 - Omite un símbolo si hay locks `.~lock.*#` en su carpeta `consolidado/`.
@@ -121,9 +115,9 @@ Ejecuta dos fases:
 4. `merge_asof` retrospectivo de funding.
 5. Reindexado a 42 columnas.
 
-`concatenar_dataset()` une la historia inmutable (anterior a 5 días) con la cola recalculada. El orquestador corta en `fecha_fin - 5 días`; solo reconstruye todo si el dataset está vacío, no cubre el inicio histórico o hay un marcador de backfill pendiente.
+`concatenar_dataset()` une la historia inmutable (anterior a 5 días) con la cola recalculada. El corte es `fecha_fin - 5 días`; se reconstruye todo si el dataset está vacío, no cubre el inicio histórico o hay un marcador de backfill pendiente.
 
-`guardar_dataset_incremental()` trunca el CSV en el borde de la historia y añade solo la cola. Antes valida cabecera, número de filas y primera vela de la cola; si algo no coincide, cae a `guardar_dataset()` (reescritura completa). Evita reescribir ~160 MB por corrida.
+`guardar_dataset_incremental()` trunca el CSV en el borde de la historia y añade la cola (~0,2 s frente a ~20 s de reescritura). Valida cabecera, número de filas y primera vela; si algo falla, reescribe completo.
 
 ### Lectura
 
@@ -139,7 +133,8 @@ outputs/data/<símbolo>/consolidado/
 ├── sentimiento_12h_master.csv       21 columnas
 ├── dataset_analisis_5m.csv          42 columnas
 ├── dataset_analisis_15m.csv         42 columnas
-└── dataset_analisis_12h.csv         42 columnas
+├── dataset_analisis_12h.csv         42 columnas
+└── .reconstruir_dataset_<tf>        marcador temporal de backfill
 ```
 
 - `core_storage_04.escribir_csv()` escribe `.tmp` y reemplaza con `os.replace()`.
@@ -150,7 +145,8 @@ outputs/data/<símbolo>/consolidado/
 
 ## 8. Exportación: `export_outputs_05.py`
 
-- Exporta `BTCUSDT` (prefijo `Bitcoin_`) en `outputs/btcusdt/`.
+- Exporta snapshots compactos en `outputs/<prefijo>/`.
+- La exportación no depende de la cadencia de alts: siempre se genera para BTC, aunque en esa corrida solo se haya procesado otro símbolo.
 - Origen: `outputs/data/<símbolo>/consolidado/dataset_analisis_<tf>.csv`.
 - Lee encabezado y cola del CSV: ventana inicial de 1 MiB ampliada hasta reunir las filas necesarias.
 - Ordena por `open_time_ms`, excluye la vela en formación y las filas finales sin `taker_buy_sell_ratio`.
@@ -164,78 +160,38 @@ outputs/data/<símbolo>/consolidado/
 
 - Proyecta las 18 columnas de `COLUMNAS_COMPACTAS` y registra las ausentes en el log.
 - Escribe con `.tmp` + `os.replace()`.
-- Nombre: `<Prefijo>_<DDMM>_<HHMM>_<minutos>.csv` (`Bitcoin_`); `DDMM_HHMM` en `America/Mexico_City` al exportar.
+- Nombre: `<Prefijo>_<DDMM>_<HHMM>_<minutos>.csv`; `DDMM_HHMM` en `America/Mexico_City` al exportar.
 - `fecha_local` se recalcula desde `open_time_ms`: CDMX en 5m/15m y UTC en 12h, sin sufijo de offset. El dataset completo sí conserva el offset.
-- Antes de exportar elimina snapshots previos que cumplen `^(data_\d{6}|<Prefijo>_\d{4}_\d{4})_(5|15|720)\.csv$`. Si falta el dataset de BTC, su carpeta queda vacía.
+- Antes de exportar elimina snapshots previos que cumplen `^(data_\d{6}|<Prefijo>_\d{4}_\d{4})_(5|15|720)\.csv$`.
 - Sin muestreo: el recorte es por número de filas.
 - CLI: `--data-dir`, `--out-dir`, `--timeframes`, `--symbols` y `--incluir-vela-en-formacion`.
 
-## 9. Automatización Gemini: `automatizacion_gemini/`
+## 9. Operación
 
-Solo se ejecuta con `--con-ui`, exportación activa y X11 alcanzable. No transforma datos.
-
-| Archivo | Función |
-|---|---|
-| `browser_orchestrator_01.py` | Ejecuta los cuatro pasos y devuelve éxito o fallo. |
-| `chrome_launcher_02.py` | Detecta la pantalla principal, lanza Chrome y maximiza la ventana. |
-| `chat_selector_03.py` | Abre el cuaderno `TradingBitcoin` y la primera conversación; verifica y reintenta. |
-| `verificacion_clicks_04.py` | Captura regiones por X11 y verifica sidebar, cuaderno y navegación por píxeles. |
-| `adjuntar_archivo_05.py` | Localiza el snapshot `Bitcoin_*_5.csv` más reciente y lo adjunta. |
-| `test_process.py` | Prueba manual: `--diagnostico` y `--adjuntar`; sin flags solo valida configuración. |
-
-Flujo:
-
-1. `xrandr` obtiene resolución y offset del monitor primario.
-2. Lanza Chrome con `CHROME_BIN` o, si falla, con la tecla Super.
-3. `wmctrl` localiza la ventana (`Gemini` o `Google Chrome`) y la maximiza.
-4. Verifica que la ventana activa sea Chrome/Chromium; si no, aborta.
-5. Expande el sidebar si está colapsado y confirma el cambio por píxeles.
-6. Hace clic en el cuaderno `TradingBitcoin` y espera cuatro señales: sidebar expandido, fila resaltada, título visible y `Conversaciones anteriores` visible.
-7. Hace clic en la primera conversación y confirma el cambio del panel principal.
-8. Busca el snapshot más reciente (`^Bitcoin_\d{4}_\d{4}_5\.csv$` por `mtime`).
-9. Pulsa `+` → `Subir archivos`, espera el diálogo y entra en `Recientes`.
-10. Busca el nombre con `Ctrl+F` y `xdotool`; si el diálogo sigue abierto, usa `Ctrl+L` con la ruta completa.
-11. Considera exitoso el adjuntado solo si el diálogo se cerró.
-
-| Variable | Defecto | Efecto |
-|---|---|---|
-| `CHROME_BIN` | `google-chrome` | Binario de Chrome. |
-| `GEMINI_CUADERNO_X/Y` | `143` / `430` | Coordenada del cuaderno. |
-| `GEMINI_CONVERSACION_X/Y` | `1000` / `688` | Coordenada de la conversación. |
-| `GEMINI_EXPANDIR_X/Y` | `30` / `115` | Coordenada del botón para expandir el sidebar. |
-| `GEMINI_MAS_X/Y` | `806` / `951` | Coordenada del botón `+`. |
-| `GEMINI_SUBIR_X/Y` | `840` / `584` | Coordenada de `Subir archivos`. |
-| `GEMINI_RECIENTES_X/Y` | `480` / `127` | Coordenada de `Recientes`. |
-
-- Coordenadas calibradas para 1920x1080, Chrome maximizado, zoom 100 % y tema claro.
-- Un fallo de UI se registra como advertencia y no invalida el ETL.
-- El logging se configura una vez en `orchestrator_01.py` o en el `__main__` de los scripts standalone; los módulos usan `binance_orquestador.gemini`.
-
-## 10. Operación
-
-- `launcher.sh`: crea/reutiliza `venv`, sincroniza dependencias por hash, configura X11, ejecuta la cuenta regresiva y lanza el orquestador.
-- `gui_countdown_00.py`: 10 s. Códigos: `0` completo, `1` cancelar, `2` solo ingesta, `3` timeout (solo ingesta). El launcher solo traduce `0` a `--con-ui`.
+- `launcher.sh`: crea/reutiliza `venv`, sincroniza dependencias por hash, configura X11, ejecuta la cuenta regresiva y lanza el orquestador. Usa `logs/pipeline.lock` (`flock`) para evitar corridas simultáneas con el bot de Telegram.
+- `gui_countdown_00.py`: 10 s. El timeout o el botón de iniciar ejecutan la ingesta; cancelar o cerrar la ventana la detiene.
 - `gui_progress_banner_0.py`: Tkinter con `multiprocessing.Queue`, actualización cada 100 ms y ventana topmost.
 - Logs: `logs/pipeline.log`; `launcher.sh` redirige stdout y stderr.
-- Timer de systemd: unidades en `linux_services/`; se dispara cada hora con retardo aleatorio de 20 s. `launcher.sh` decide los símbolos: BTC en todas las horas y el resto de pares a las 10, 16 y 23.
+- Timer de systemd: unidades en `linux_services/`; se dispara cada hora con retardo aleatorio de 20 s. `launcher.sh` decide los símbolos: BTC en todas las horas y el resto de pares a las 10, 16 y 21. La ventana de alts aplica solo bajo systemd; una ejecución manual procesa todos los pares.
+- `telegram_control/`: bot con venv y servicio propios. Lanza el pipeline como subproceso, comparte el lock y reporta el resultado.
 
-## 11. Límites y deuda técnica
+## 10. Límites y deuda técnica
 
 | Tema | Estado |
 |---|---|
 | Ruta de datos | Toda la persistencia usa `outputs/data/`, incluido `recovery_vision_06.py`. |
 | Huecos de Klines | Se solicitan y `combinar_klines()` los rellena con upsert; ya no se descartan. |
 | Última vela | Puede persistir parcial por el rezago del taker; se repara en la corrida siguiente. |
-| Costo por corrida | Se acota reconstruyendo solo la cola de 5 días y con `append` del maestro de sentimiento. |
+| Costo por corrida | Dataset con truncado+append (~0,2 s); el maestro de sentimiento aún se reescribe completo si la vela en curso cambia (~8,7 s por maestro 5m). |
+| Símbolo nuevo | Si su historia empieza después de la ventana móvil de 3 años, la reconstrucción completa puede repetirse hasta que el corte la cubra. |
 | Snapshot | La limpieza inicial es destructiva: si la exportación falla después, no quedan snapshots. |
 | Snapshots históricos | Solo se conserva la última corrida; dos corridas en el mismo minuto se sobrescriben. |
 | Símbolos del snapshot | Solo BTC. |
 | `fecha_procesamiento` | Las filas históricas conservan la marca de la corrida en que se escribieron. |
-| UI Gemini | Coordenadas y títulos de ventana dependen de calibración manual. |
-| `DISPLAY` | `launcher.sh` fija `DISPLAY=:0`. |
-| Órdenes | El proyecto no ejecuta órdenes; solo ingesta datos y prepara el análisis. |
+| `DISPLAY` | `launcher.sh` fija `DISPLAY=:0` para la cuenta regresiva y el banner. |
+| Órdenes | El proyecto no ejecuta órdenes; solo ingesta datos y genera snapshots. |
 
-## 12. Dependencias
+## 11. Dependencias
 
 | Librería | Uso |
 |---|---|
@@ -248,14 +204,12 @@ Flujo:
 | `tkinter` | Cuenta regresiva y banner. |
 | `zoneinfo` | Hora de `America/Mexico_City`. |
 | `dateutil` | Paginación mensual en Binance Vision. |
-| `pyautogui` | Automatización de Chrome. |
-| `python-xlib` | Captura y verificación X11. |
 
-Herramientas de sistema: `xrandr`, `wmctrl`, `xdotool`, `x11-xserver-utils` y `python3-tk`.
+Herramientas de sistema: `xrandr`, `python3-tk` y `flock`.
 
-## 13. Referencias
+## 12. Referencias
 
 - `documentacion/ingesta_datos.md`
-- `documentacion/diccionario_datos.md`
+- `documentacion/ideas/`
 - `data_ingestion/`
-- `automatizacion_gemini/`
+- `telegram_control/`

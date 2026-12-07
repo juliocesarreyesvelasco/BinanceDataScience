@@ -2,7 +2,7 @@
 Description=Bot de control Telegram - BinanceDataScience
 After=network-online.target
 Wants=network-online.target
-StartLimitIntervalSec=120
+StartLimitIntervalSec=300
 StartLimitBurst=10
 
 [Service]
@@ -19,8 +19,6 @@ RestartSec=5
 # lock heredado y el bot nuevo lo detecta ocupado.
 KillMode=process
 Environment=PYTHONUNBUFFERED=1
-Environment=DISPLAY=:0
-Environment=XAUTHORITY=/home/julioc/.Xauthority
 StandardOutput=journal
 StandardError=journal
 

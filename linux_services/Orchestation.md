@@ -4,7 +4,7 @@
 
 ```bash
 sudo apt update
-sudo apt install -y wmctrl xdotool x11-xserver-utils python3-tk
+sudo apt install -y x11-xserver-utils python3-tk
 ```
 
 ## Unidades
@@ -36,4 +36,4 @@ tail -f /home/julioc/Documentos/BinanceDataScience/logs/pipeline.log
 sudo systemctl start binance-pipeline.service
 ```
 
-El servicio es `oneshot`: termina al finalizar la ingesta y la UI opcional.
+El servicio es `oneshot`: termina al finalizar la ingesta.
