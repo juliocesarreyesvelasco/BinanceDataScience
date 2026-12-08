@@ -6,13 +6,13 @@ REQ_FILE="$BOT_DIR/requirements.txt"
 HASH_FILE="$BOT_DIR/logs/.requirements.hash"
 MAIN_SCRIPT="$BOT_DIR/orchestrator_01.py"
 GUI_SCRIPT="$BOT_DIR/gui_countdown_00.py"
-UNIFIED_LOG="$BOT_DIR/logs/pipeline.log"
+ORQUESTADOR_LOG="$BOT_DIR/logs/orquestador.log"
 
 # Horas locales en las que se ingieren las alts (el resto: solo BTC).
 HORAS_ALTS="10 16 21"
 
 mkdir -p "$BOT_DIR/logs"
-exec >> "$UNIFIED_LOG" 2>&1
+exec >> "$ORQUESTADOR_LOG" 2>&1
 
 # Lock compartido con el bot de Telegram: una sola ejecución del pipeline.
 LOCK_FILE="$BOT_DIR/logs/pipeline.lock"

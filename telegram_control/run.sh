@@ -13,14 +13,16 @@
 set -Eeuo pipefail
 
 CONTROL_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_ROOT="$(dirname -- "$CONTROL_DIR")"
+LOG_DIR="$PROJECT_ROOT/logs"
 VENV_DIR="$CONTROL_DIR/venv"
 REQ_FILE="$CONTROL_DIR/requirements.txt"
-HASH_FILE="$CONTROL_DIR/logs/.requirements.hash"
-LOG_FILE="$CONTROL_DIR/logs/telegram.log"
+HASH_FILE="$LOG_DIR/.telegram_requirements.hash"
+LOG_FILE="$LOG_DIR/telegram.log"
 ENV_FILE="$CONTROL_DIR/.env"
 BOT_SCRIPT="$CONTROL_DIR/telegram_bot_01.py"
 ORCH_SCRIPT="$CONTROL_DIR/control_orchestrator_01.py"
-INSTANCE_LOCK="$CONTROL_DIR/logs/bot.lock"
+INSTANCE_LOCK="$LOG_DIR/telegram_bot.lock"
 
 CHECK_ONLY=0
 if [[ "${1:-}" == "--check" ]]; then
@@ -30,7 +32,7 @@ elif [[ $# -gt 0 ]]; then
     exit 2
 fi
 
-mkdir -p "$CONTROL_DIR/logs"
+mkdir -p "$LOG_DIR"
 
 command -v flock >/dev/null 2>&1 || {
     echo "[ERROR] Falta flock (util-linux). Instala con: sudo apt-get install -y util-linux" >&2

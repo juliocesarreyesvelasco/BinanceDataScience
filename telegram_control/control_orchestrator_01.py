@@ -24,12 +24,29 @@ PROJECT_ROOT = CONTROL_DIR.parent
 PIPELINE_PYTHON = PROJECT_ROOT / "venv" / "bin" / "python"
 PIPELINE_SCRIPT = PROJECT_ROOT / "orchestrator_01.py"
 LOCK_FILE = PROJECT_ROOT / "logs" / "pipeline.lock"
-LOG_FILE = CONTROL_DIR / "logs" / "telegram.log"
+LOG_FILE = PROJECT_ROOT / "logs" / "telegram.log"
 
 MODES = {
     "ingest": {"label": "ingesta", "flags": []},
 }
 
+FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
+
+
+def configurar_logging_telegram(nombre: str = "telegram_control") -> logging.Logger:
+    """Logger único del bot: logs/telegram.log (raíz del proyecto)."""
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+    handler.setFormatter(logging.Formatter(FORMATO_LOG))
+    logger = logging.getLogger("telegram_control")
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not logger.handlers:
+        logger.addHandler(handler)
+    return logger
+
+
+configurar_logging_telegram()
 LOGGER = logging.getLogger("telegram_control.orchestrator")
 
 
@@ -57,7 +74,7 @@ class JobManager:
         self.pipeline_python = project_root / "venv" / "bin" / "python"
         self.pipeline_script = project_root / "orchestrator_01.py"
         self.lock_file = project_root / "logs" / "pipeline.lock"
-        self.log_file = CONTROL_DIR / "logs" / "telegram.log"
+        self.log_file = PROJECT_ROOT / "logs" / "telegram.log"
 
         self._start_lock = asyncio.Lock()
         self._proc: asyncio.subprocess.Process | None = None
@@ -259,12 +276,6 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Solo imprime el comando que se ejecutaría.")
     args = parser.parse_args()
 
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - [%(name)s] - %(message)s",
-        stream=sys.stdout,
-        force=True,
-    )
     return asyncio.run(_run_standalone(args.mode, args.dry_run))
 
 

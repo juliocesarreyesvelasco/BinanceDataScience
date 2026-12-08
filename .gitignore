@@ -25,7 +25,3 @@ __pycache__/
 # Datos y logs generados por el pipeline
 logs/
 outputs/
-
-# Sandbox de estudio: JSON crudos y mallas derivadas
-cerebro*/raw/
-cerebro*/mallas/

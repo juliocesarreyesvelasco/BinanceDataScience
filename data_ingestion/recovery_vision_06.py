@@ -11,6 +11,8 @@ import pandas as pd
 import requests
 from dateutil.relativedelta import relativedelta
 
+from log_config_00 import PIPELINE_LOG, configurar_logger
+
 COLUMNAS_KLINES = [
     "open_time_ms", "open", "high", "low", "close", "volume",
     "close_time_ms", "quote_asset_volume", "number_of_trades",
@@ -79,8 +81,7 @@ def main():
     parser.add_argument("--pause", type=float, default=0.0, help="Segundos de pausa entre símbolos/timeframes")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
-    logger = logging.getLogger("binance_vision_backfill")
+    logger = configurar_logger("binance_vision_backfill", PIPELINE_LOG)
 
     ahora_utc = datetime.now(timezone.utc)
     fecha_inicio = ahora_utc - timedelta(days=365 * args.years)

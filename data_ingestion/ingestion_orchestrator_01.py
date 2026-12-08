@@ -1,6 +1,7 @@
 """ingestion_orchestrator_01.py: Sub-orquestador del pipeline de datos ETL."""
 
 import gc
+import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ import data_consolidator_03 as consolidator
 import export_outputs_05 as export_outputs
 import fetcher_02 as fetcher
 from gui_progress_banner_0 import IngestionProgressBanner
+from log_config_00 import hito, logger_ingesta
 
 # --- CONFIGURACIÓN GLOBAL ETL ---
 PROJECT_ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
@@ -170,6 +172,8 @@ def _obtener_sentimiento(session: requests.Session, api_key: str, symbol: str, t
 
 def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: bool = True, logger=None) -> bool:
     load_dotenv()
+    if logger is None:
+        logger = logger_ingesta()
     API_KEY = os.getenv("BINANCE_API_KEY")
     API_SECRET = os.getenv("BINANCE_API_SECRET")
 
@@ -193,6 +197,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
     inicio_dia_ms = _inicio_dia_ms(ahora_utc)
 
     simbolos_procesados = []
+    hito(logger, f"[ETL] Inicio de ingesta: {len(symbols)} símbolos, timeframes={TIMEFRAMES}, exportar={exportar}.")
 
     try:
         client = Client(API_KEY, API_SECRET)
@@ -205,7 +210,11 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 bloqueos = sorted(out_dir.glob(".~lock.*#"))
                 if bloqueos:
                     nombres = ", ".join(p.name for p in bloqueos)
-                    logger.warning(f"[ETL] [{symbol.upper()}] Se omite: archivos abiertos ({nombres}).")
+                    hito(
+                        logger,
+                        f"[ETL] [{symbol.upper()}] Omitido: archivos abiertos ({nombres}).",
+                        logging.WARNING,
+                    )
                     # Avanzamos los pasos de este símbolo omitido
                     progress_banner.update(f"Omitido {symbol.upper()} (bloqueado)", increment=1 + len(TIMEFRAMES))
                     continue
@@ -214,6 +223,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 logger.info("=======================================================================")
                 logger.info(f"CONSTRUYENDO DATASETS PARA: {symbol.upper()}")
                 logger.info("=======================================================================")
+                hito(logger, f"[ETL] [{symbol.upper()}] Inicio de ingesta.")
 
                 # Paso: Funding Rates
                 progress_banner.update(f"[{symbol.upper()}] Actualizando Funding Rates...", increment=0)
@@ -360,6 +370,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
 
                 if symbol not in simbolos_procesados:
                     simbolos_procesados.append(symbol)
+                hito(logger, f"[ETL] [{symbol.upper()}] Ingesta finalizada.")
                     
                 del df_fund_old, df_fund
                 gc.collect()
@@ -374,19 +385,26 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     ahora_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
                 )
                 logger.info(f"[ETL] Exportación de snapshots finalizada: {len(resultados)} archivos en {OUTPUTS_DIR}")
+                hito(logger, f"[ETL] Exportación de snapshots finalizada: {len(resultados)} archivos.")
                 progress_banner.update("Exportación finalizada.", increment=1)
             except Exception:
-                logger.exception("[ETL] La exportación para IA falló.")
+                hito(logger, "[ETL] La exportación de snapshots falló.", logging.ERROR)
+                logger.exception("[ETL] La exportación de snapshots falló.")
                 return False
 
     except requests.exceptions.ConnectionError as e:
         # Sin red no se reintenta: se aborta la corrida con un mensaje legible
         # en lugar del traceback de urllib3/requests.
         logger.error("[ETL] Sin conectividad con Binance; se aborta la corrida: %s", e)
+        hito(logger, "[ETL] Sin conectividad con Binance; corrida abortada.", logging.ERROR)
         return False
 
     finally:
         # Cerrar siempre el banner gráfico al concluir la ingesta
         progress_banner.close()
 
+    hito(
+        logger,
+        f"[ETL] Fin de ingesta: {len(simbolos_procesados)}/{len(symbols)} símbolos procesados.",
+    )
     return len(simbolos_procesados) > 0

@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from telegram import KeyboardButton, ReplyKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from control_orchestrator_01 import MODES, JobManager
+from control_orchestrator_01 import MODES, JobManager, configurar_logging_telegram
 
 CONTROL_DIR = Path(__file__).resolve().parent
 load_dotenv(CONTROL_DIR / ".env")
@@ -131,12 +131,7 @@ async def _post_init(application: Application) -> None:
 
 
 def main() -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - [%(name)s] - %(message)s",
-        stream=sys.stdout,
-        force=True,
-    )
+    configurar_logging_telegram()
     logging.getLogger("httpx").setLevel(logging.WARNING)
 
     application = Application.builder().token(TOKEN).post_init(_post_init).build()

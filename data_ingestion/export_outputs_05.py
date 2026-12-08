@@ -13,6 +13,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pandas as pd
+from log_config_00 import PIPELINE_LOG, configurar_logger
 
 LOGGER = logging.getLogger("binance_orquestador.export_outputs")
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
@@ -259,7 +260,7 @@ def ejecutar_exportacion(
 
 
 def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    configurar_logger("binance_orquestador", PIPELINE_LOG)
     parser = argparse.ArgumentParser(description="Genera snapshots compactos por símbolo.")
     parser.add_argument("--data-dir", type=Path, default=Path("outputs/data"))
     parser.add_argument("--out-dir", type=Path, default=Path("outputs"))

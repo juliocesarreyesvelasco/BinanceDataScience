@@ -43,6 +43,7 @@ import pandas as pd
 import requests
 
 import data_consolidator_03 as consolidator
+from log_config_00 import PIPELINE_LOG, configurar_logger
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR_POR_DEFECTO = PROJECT_ROOT / "outputs" / "data"
@@ -464,7 +465,8 @@ def main() -> None:
                         help="Solo muestra los rangos y el número de filas; no descarga ni escribe.")
     args = parser.parse_args()
 
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(levelname)s - %(message)s")
+    global LOGGER
+    LOGGER = configurar_logger("binance_vision_metrics", PIPELINE_LOG)
     for symbol in args.symbols:
         cache = args.cache_dir or (Path(args.data_dir) / symbol.lower() / "raw" / "binance_vision" / "metrics")
         resumen = backfill_symbol(
