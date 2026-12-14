@@ -1,4 +1,13 @@
-"""gui_countdown_00.py: Cuenta regresiva de inicio con opción de cancelar."""
+"""gui_countdown_00.py: Cuenta regresiva de inicio con tres acciones.
+
+Botones:
+- Solo descarga: ingesta y snapshots, sin Gemini (`--sin-gemini`).
+- Descarga + Gemini: ingesta y después el flujo de pantalla de Gemini.
+- Cancelar: no ejecuta nada.
+
+La cuenta regresiva ejecuta "Descarga + Gemini" si nadie responde. El launcher
+traduce el código de salida a los flags del orquestador maestro.
+"""
 
 import os
 import re
@@ -8,8 +17,10 @@ import tkinter as tk
 from pathlib import Path
 
 # Códigos de salida que el launcher traduce a una acción.
-CODIGO_INICIAR = 0    # Botón "Iniciar" o timeout: ejecutar la ingesta.
-CODIGO_CANCELAR = 1   # Botón "Cancelar" o cierre de ventana: no ejecutar nada.
+CODIGO_SOLO_DESCARGA = 0      # Botón "Solo descarga".
+CODIGO_CANCELAR = 1           # Botón "Cancelar" o cierre de ventana.
+CODIGO_DESCARGA_GEMINI = 2    # Botón "Descarga + Gemini" o timeout.
+SEGUNDOS_CUENTA = 10
 
 
 def obtener_geometria_pantalla_principal() -> dict:
@@ -46,14 +57,14 @@ class CuentaRegresivaApp:
     def __init__(self):
         self.root = tk.Tk()
         self.root.title("Iniciando Ingesta Binance")
-        self.tiempo_restante = 10
-        # El timeout ejecuta la ingesta; cerrar la ventana la cancela.
-        self.codigo_salida = CODIGO_INICIAR
+        self.tiempo_restante = SEGUNDOS_CUENTA
+        # El timeout ejecuta el flujo completo; cerrar la ventana lo cancela.
+        self.codigo_salida = CODIGO_DESCARGA_GEMINI
 
         mon = obtener_geometria_pantalla_principal()
 
-        ancho_ventana = 780
-        alto_ventana = 360
+        ancho_ventana = 920
+        alto_ventana = 390
         pos_x = mon["x"] + int((mon["w"] / 2) - (ancho_ventana / 2))
         pos_y = mon["y"] + int((mon["h"] / 2) - (alto_ventana / 2))
 
@@ -75,28 +86,54 @@ class CuentaRegresivaApp:
         self.lbl_reloj = tk.Label(
             self.root,
             text=str(self.tiempo_restante),
-            font=("Arial", 68, "bold"),
+            font=("Arial", 60, "bold"),
             bg="#1f1f1f",
             fg="#e0a96d",
         )
-        self.lbl_reloj.pack(pady=(0, 10))
+        self.lbl_reloj.pack(pady=(0, 5))
+
+        lbl_hint = tk.Label(
+            self.root,
+            text=(
+                "Al llegar a 0 se ejecuta Descarga + Gemini. "
+                "Gemini usa mouse y teclado durante ~5 min."
+            ),
+            font=("Arial", 9),
+            bg="#1f1f1f",
+            fg="#b0b0b0",
+        )
+        lbl_hint.pack(pady=(0, 5))
 
         frame_btn = tk.Frame(self.root, bg="#1f1f1f")
         frame_btn.pack(pady=10)
 
-        btn_iniciar = tk.Button(
+        btn_solo_descarga = tk.Button(
             frame_btn,
-            text="Iniciar Ahora\n(Descargar Datos)",
+            text="Solo descarga\n(sin Gemini)",
             font=("Arial", 11, "bold"),
-            bg="#2e7d32",
+            bg="#1565c0",
             fg="white",
             cursor="hand2",
             width=18,
             height=2,
             relief="flat",
-            command=self.iniciar,
+            command=self.solo_descarga,
         )
-        btn_iniciar.pack(side=tk.LEFT, padx=10)
+        btn_solo_descarga.pack(side=tk.LEFT, padx=8)
+
+        btn_gemini = tk.Button(
+            frame_btn,
+            text="Descarga + Gemini\n(usa mouse/teclado)",
+            font=("Arial", 11, "bold"),
+            bg="#2e7d32",
+            fg="white",
+            cursor="hand2",
+            width=22,
+            height=2,
+            relief="flat",
+            command=self.descarga_gemini,
+        )
+        btn_gemini.pack(side=tk.LEFT, padx=8)
 
         btn_cancelar = tk.Button(
             frame_btn,
@@ -110,7 +147,7 @@ class CuentaRegresivaApp:
             relief="flat",
             command=self.cancelar,
         )
-        btn_cancelar.pack(side=tk.LEFT, padx=10)
+        btn_cancelar.pack(side=tk.LEFT, padx=8)
 
         self.actualizar_reloj()
 
@@ -127,15 +164,21 @@ class CuentaRegresivaApp:
         self.codigo_salida = codigo
         self.root.destroy()
 
-    def iniciar(self):
-        self._cerrar(CODIGO_INICIAR)
+    def solo_descarga(self):
+        print("[GUI_COUNTDOWN] Acción elegida: solo descarga (sin Gemini).")
+        self._cerrar(CODIGO_SOLO_DESCARGA)
+
+    def descarga_gemini(self):
+        print("[GUI_COUNTDOWN] Acción elegida: descarga + Gemini.")
+        self._cerrar(CODIGO_DESCARGA_GEMINI)
 
     def cancelar(self):
+        print("[GUI_COUNTDOWN] Acción elegida: cancelar.")
         self._cerrar(CODIGO_CANCELAR)
 
     def tiempo_agotado(self):
-        print("[GUI_COUNTDOWN] Tiempo agotado: se ejecuta la ingesta.")
-        self._cerrar(CODIGO_INICIAR)
+        print("[GUI_COUNTDOWN] Tiempo agotado: se ejecuta descarga + Gemini.")
+        self._cerrar(CODIGO_DESCARGA_GEMINI)
 
 
 if __name__ == "__main__":
@@ -144,5 +187,5 @@ if __name__ == "__main__":
         app.root.mainloop()
     except Exception as e:
         print(f"[GUI_COUNTDOWN] Error gráfico: {e}")
-        sys.exit(CODIGO_INICIAR)
+        sys.exit(CODIGO_DESCARGA_GEMINI)
     sys.exit(app.codigo_salida)

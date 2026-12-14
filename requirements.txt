@@ -4,3 +4,7 @@ numpy>=1.26.0
 requests>=2.31.0
 python-dotenv>=1.0.0
 pyarrow>=14.0.0
+pyautogui>=0.9.54
+pyperclip>=1.8.2
+Pillow>=10.0.0
+rapidocr-onnxruntime>=1.4.4

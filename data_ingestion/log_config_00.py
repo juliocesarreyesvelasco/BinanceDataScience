@@ -1,8 +1,10 @@
-"""log_config_00.py: Destinos de logging del proyecto (una carpeta, tres logs).
+"""log_config_00.py: Destinos de logging del proyecto (una carpeta, cuatro logs).
 
 - pipeline.logs: detalle de ingesta (Klines, funding, sentimiento, exportación).
 - orquestador.log: hitos de orquestadores y del launcher.
 - telegram.log: bot y ejecución lanzada desde Telegram.
+- gemini.log: control de pantalla de Gemini (configurado en
+  `gemini_screen_control/log_00.py`).
 """
 
 from __future__ import annotations
@@ -43,11 +45,10 @@ def logger_ingesta() -> logging.Logger:
 
 
 def logger_orquestador() -> logging.Logger:
-    """Logger de hitos del orquestador principal."""
+    """Logger detallado del orquestador principal."""
     return configurar_logger("orquestador", ORQUESTADOR_LOG)
 
 
 def hito(logger: logging.Logger, mensaje: str, nivel: int = logging.INFO) -> None:
-    """Escribe un hito en el log de ingesta y en el del orquestador."""
+    """Escribe un hito solo en el logger del proceso que lo invoca."""
     logger.log(nivel, mensaje)
-    configurar_logger("orquestador", ORQUESTADOR_LOG).log(nivel, mensaje)

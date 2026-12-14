@@ -25,10 +25,11 @@ dentro queda ignorado por defecto.
 - `documentacion/` completa (incluye `ideas/`, `Shape Up/`, los ZIP/PNG de
   análisis y cualquier material futuro)
 
-## Logs (una carpeta, tres archivos)
+## Logs (una carpeta, cuatro archivos)
 
 - `logs/pipeline.logs`: detalle de ingesta (timer o Telegram).
 - `logs/orquestador.log`: hitos de orquestador y suborquestadores, sin detalle.
 - `logs/telegram.log`: bot de Telegram y la salida del pipeline lanzado desde él.
+- `logs/gemini.log`: detalle del control de pantalla de Gemini (ventana, capturas, clics, métricas y esperas).
 - `logs/` también contiene locks y hashes operativos (`pipeline.lock`, `.requirements.hash`, `.telegram_requirements.hash`, `telegram_bot.lock`).
-- Los tres archivos anteriores son los únicos logs válidos; no crear logs en otras carpetas.
+- Los cuatro archivos anteriores son los únicos logs válidos; no crear logs en otras carpetas.

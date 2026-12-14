@@ -1,3 +1,1 @@
-sudo apt install -y x11-xserver-utils
-
-sudo apt update && sudo apt install -y python3-tk
+sudo apt update && sudo apt install -y x11-xserver-utils wmctrl xdotool xfce4-screenshooter python3-tk python3-venv util-linux

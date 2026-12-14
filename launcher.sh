@@ -68,26 +68,34 @@ if [ -f "$REQ_FILE" ]; then
     fi
 fi
 
-# 3. INTERFAZ GRÁFICA: Cuenta regresiva con opción de cancelar
+# 3. INTERFAZ GRÁFICA: cuenta regresiva con 3 opciones
+#    0 = solo descarga, 2 = descarga + Gemini, 1 = cancelar (timeout = 2).
 echo "[GUI] Evaluando disponibilidad de pantalla para cuenta regresiva..."
+GEMINI_FLAGS=""
 if [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
     "$VENV_DIR/bin/python3" "$GUI_SCRIPT"
     GUI_CODE=$?
 
     case "$GUI_CODE" in
         0)
-            echo "[INFO] Iniciando ingesta de datos."
+            echo "[INFO] Modo elegido: solo descarga (sin Gemini)."
+            GEMINI_FLAGS="--sin-gemini"
+            ;;
+        2)
+            echo "[INFO] Modo elegido: descarga + Gemini."
             ;;
         1)
             echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
             exit 0
             ;;
         *)
-            echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se ejecuta la ingesta."
+            echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se ejecuta solo la descarga."
+            GEMINI_FLAGS="--sin-gemini"
             ;;
     esac
 else
-    echo "[GUI] Servidor X11 no accesible. Continuando automáticamente en modo backend..."
+    echo "[GUI] Servidor X11 no accesible. Continuando en modo backend (sin Gemini)."
+    GEMINI_FLAGS="--sin-gemini"
 fi
 
 # 3.b Cadencia por símbolo (solo bajo systemd).
@@ -115,8 +123,8 @@ if ! "$VENV_DIR/bin/python3" -m py_compile "$MAIN_SCRIPT"; then
 fi
 
 # 5. Ejecución del orquestador maestro
-echo "[RUN] Ejecutando orquestador maestro${SCHEDULE_FLAGS:+ con flags: $SCHEDULE_FLAGS}..."
-"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $SCHEDULE_FLAGS
+echo "[RUN] Ejecutando orquestador maestro${SCHEDULE_FLAGS:+ con flags: $SCHEDULE_FLAGS}${GEMINI_FLAGS:+ $GEMINI_FLAGS}..."
+"$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $SCHEDULE_FLAGS $GEMINI_FLAGS
 
 EXIT_CODE=$?
 if [ $EXIT_CODE -eq 0 ]; then

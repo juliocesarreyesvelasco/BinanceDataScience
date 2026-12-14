@@ -1,7 +1,6 @@
 """ingestion_orchestrator_01.py: Sub-orquestador del pipeline de datos ETL."""
 
 import gc
-import logging
 import os
 import time
 from datetime import datetime, timedelta, timezone
@@ -15,7 +14,7 @@ import data_consolidator_03 as consolidator
 import export_outputs_05 as export_outputs
 import fetcher_02 as fetcher
 from gui_progress_banner_0 import IngestionProgressBanner
-from log_config_00 import hito, logger_ingesta
+from log_config_00 import logger_ingesta
 
 # --- CONFIGURACIÓN GLOBAL ETL ---
 PROJECT_ROOT = Path(os.path.dirname(os.path.abspath(__file__))).parent
@@ -181,6 +180,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
         logger.error("[ETL] Faltan credenciales BINANCE_API_KEY o BINANCE_API_SECRET en .env")
         return False
 
+    inicio_pipeline = time.perf_counter()
     symbols = symbols or PARES
     base_data = Path(data_dir) if data_dir else DATA_DIR_DEFAULT
     base_data.mkdir(parents=True, exist_ok=True)
@@ -197,12 +197,34 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
     inicio_dia_ms = _inicio_dia_ms(ahora_utc)
 
     simbolos_procesados = []
-    hito(logger, f"[ETL] Inicio de ingesta: {len(symbols)} símbolos, timeframes={TIMEFRAMES}, exportar={exportar}.")
+    logger.info(
+        "[ETL] Inicio de ingesta: pid=%s symbols=%s timeframes=%s data_dir=%s "
+        "out_dir=%s exportar=%s ahora_utc=%s pasos=%d.",
+        os.getpid(),
+        symbols,
+        TIMEFRAMES,
+        base_data,
+        OUTPUTS_DIR,
+        exportar,
+        ahora_utc.isoformat(timespec="seconds"),
+        total_steps,
+    )
+    logger.info(
+        "[ETL] Parámetros: pausa_lotes_s=%.2f pausa_segundos_s=%.2f "
+        "dias_reconstruccion_cola=%d retencion_sentimiento_dias=%d "
+        "umbral_reparacion_completa=%d.",
+        PAUSA_ENTRE_LOTES,
+        PAUSA_SEGUNDOS,
+        DIAS_RECONSTRUCCION_COLA,
+        RETENCION_DIAS_SENTIMIENTO,
+        UMBRAL_REPARACION_COMPLETA,
+    )
 
     try:
         client = Client(API_KEY, API_SECRET)
         with requests.Session() as session:
             for symbol in symbols:
+                inicio_symbol = time.perf_counter()
                 symbol_dir = base_data / symbol.lower()
                 out_dir = symbol_dir / "consolidado"
                 out_dir.mkdir(parents=True, exist_ok=True)
@@ -210,10 +232,10 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 bloqueos = sorted(out_dir.glob(".~lock.*#"))
                 if bloqueos:
                     nombres = ", ".join(p.name for p in bloqueos)
-                    hito(
-                        logger,
-                        f"[ETL] [{symbol.upper()}] Omitido: archivos abiertos ({nombres}).",
-                        logging.WARNING,
+                    logger.warning(
+                        "[ETL] [%s] Omitido: archivos abiertos (%s).",
+                        symbol.upper(),
+                        nombres,
                     )
                     # Avanzamos los pasos de este símbolo omitido
                     progress_banner.update(f"Omitido {symbol.upper()} (bloqueado)", increment=1 + len(TIMEFRAMES))
@@ -223,17 +245,30 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 logger.info("=======================================================================")
                 logger.info(f"CONSTRUYENDO DATASETS PARA: {symbol.upper()}")
                 logger.info("=======================================================================")
-                hito(logger, f"[ETL] [{symbol.upper()}] Inicio de ingesta.")
+                logger.info(
+                    "[ETL] [%s] Inicio de ingesta: fecha_procesamiento=%s data_dir=%s.",
+                    symbol.upper(),
+                    fecha_procesamiento,
+                    out_dir,
+                )
 
                 # Paso: Funding Rates
                 progress_banner.update(f"[{symbol.upper()}] Actualizando Funding Rates...", increment=0)
+                inicio_funding = time.perf_counter()
                 df_fund_old = consolidator.cargar_funding_master(out_dir)
                 desde_fund = int(df_fund_old["fundingTime"].max()) if not df_fund_old.empty else fecha_inicio_global_ms
                 nuevos_fund = _obtener_funding_rango(client, symbol, desde_fund, fecha_fin_ms, logger)
                 df_fund = consolidator.actualizar_master_funding(symbol, nuevos_fund, out_dir, logger, fecha_procesamiento)
+                logger.info(
+                    "[ETL] [%s] Funding completado: descargados=%d duracion_s=%.2f.",
+                    symbol.upper(),
+                    len(nuevos_fund),
+                    time.perf_counter() - inicio_funding,
+                )
                 progress_banner.update(f"[{symbol.upper()}] Funding Rates completado.", increment=1)
 
                 for tf in TIMEFRAMES:
+                    inicio_tf = time.perf_counter()
                     progress_banner.update(f"[{symbol.upper()}] Procesando velas y sentimiento {tf}...", increment=0)
                     archivo_dataset = out_dir / f"dataset_analisis_{tf}.csv"
                     marcador_backfill = out_dir / f".reconstruir_dataset_{tf}"
@@ -359,6 +394,21 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                             hubo_relleno=hubo_relleno,
                         )
 
+                    logger.info(
+                        "[ETL] [%s] %s completado: filas_previas=%d filas_nuevas=%d "
+                        "filas_dataset=%d escribio=%s reconstruccion_completa=%s "
+                        "relleno=%s duracion_s=%.2f.",
+                        symbol.upper(),
+                        tf,
+                        filas_previas,
+                        filas_nuevas,
+                        len(df_dataset),
+                        escribio_dataset,
+                        reconstruir_dataset_completo,
+                        hubo_relleno,
+                        time.perf_counter() - inicio_tf,
+                    )
+
                     del (
                         df_dataset_prev, df_hist, df_old_tail, df_old, df_nuevos,
                         df_klines_tail, df_sent_old, df_sent, df_sent_tail,
@@ -370,41 +420,105 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
 
                 if symbol not in simbolos_procesados:
                     simbolos_procesados.append(symbol)
-                hito(logger, f"[ETL] [{symbol.upper()}] Ingesta finalizada.")
-                    
+                logger.info(
+                    "[ETL] [%s] Ingesta finalizada: duracion_s=%.2f.",
+                    symbol.upper(),
+                    time.perf_counter() - inicio_symbol,
+                )
+
                 del df_fund_old, df_fund
                 gc.collect()
 
         if exportar:
             progress_banner.update("Exportando snapshots compactos...", increment=0)
             try:
+                logger.info(
+                    "[ETL] Iniciando exportación de snapshots: out_dir=%s timeframes=%s.",
+                    OUTPUTS_DIR,
+                    TIMEFRAMES,
+                )
+                inicio_export = time.perf_counter()
                 resultados = export_outputs.ejecutar_exportacion(
                     data_dir=base_data,
                     out_dir=OUTPUTS_DIR,
                     timeframes=TIMEFRAMES,
                     ahora_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
                 )
-                logger.info(f"[ETL] Exportación de snapshots finalizada: {len(resultados)} archivos en {OUTPUTS_DIR}")
-                hito(logger, f"[ETL] Exportación de snapshots finalizada: {len(resultados)} archivos.")
+                duracion_export = time.perf_counter() - inicio_export
+                creados = sum(1 for r in resultados if r.get("creado_desde_cero"))
+                con_append = sum(
+                    1
+                    for r in resultados
+                    if not r.get("creado_desde_cero")
+                    and int(r.get("filas_agregadas", 0)) > 0
+                )
+                sin_filas_nuevas = sum(
+                    1
+                    for r in resultados
+                    if not r.get("creado_desde_cero")
+                    and int(r.get("filas_agregadas", 0)) == 0
+                )
+                con_recorte = sum(1 for r in resultados if r.get("con_recorte"))
+                renombrados = sum(1 for r in resultados if r.get("renombrado"))
+                filas_agregadas = sum(
+                    int(r.get("filas_agregadas", 0)) for r in resultados
+                )
+                filas_eliminadas = sum(
+                    int(r.get("filas_eliminadas", 0)) for r in resultados
+                )
+                filas_resultado = sum(
+                    int(r.get("filas_resultado", 0)) for r in resultados
+                )
+                bytes_agregados = sum(
+                    int(r.get("bytes_agregados", 0)) for r in resultados
+                )
+                bytes_reescritos = sum(
+                    int(r.get("bytes_reescritos", 0)) for r in resultados
+                )
+                logger.info(
+                    "[ETL] Exportación de snapshots finalizada: archivos=%d "
+                    "creados=%d con_append=%d sin_filas_nuevas=%d con_recorte=%d "
+                    "renombrados=%d filas_agregadas=%d filas_eliminadas=%d "
+                    "filas_resultado=%d bytes_agregados=%d bytes_reescritos=%d "
+                    "duracion_s=%.2f -> %s",
+                    len(resultados),
+                    creados,
+                    con_append,
+                    sin_filas_nuevas,
+                    con_recorte,
+                    renombrados,
+                    filas_agregadas,
+                    filas_eliminadas,
+                    filas_resultado,
+                    bytes_agregados,
+                    bytes_reescritos,
+                    duracion_export,
+                    OUTPUTS_DIR,
+                )
                 progress_banner.update("Exportación finalizada.", increment=1)
             except Exception:
-                hito(logger, "[ETL] La exportación de snapshots falló.", logging.ERROR)
                 logger.exception("[ETL] La exportación de snapshots falló.")
                 return False
 
     except requests.exceptions.ConnectionError as e:
         # Sin red no se reintenta: se aborta la corrida con un mensaje legible
         # en lugar del traceback de urllib3/requests.
-        logger.error("[ETL] Sin conectividad con Binance; se aborta la corrida: %s", e)
-        hito(logger, "[ETL] Sin conectividad con Binance; corrida abortada.", logging.ERROR)
+        logger.exception("[ETL] Sin conectividad con Binance; se aborta la corrida: %s", e)
+        return False
+    except Exception:
+        logger.exception("[ETL] Error inesperado en el sub-orquestador de ingesta.")
         return False
 
     finally:
         # Cerrar siempre el banner gráfico al concluir la ingesta
         progress_banner.close()
 
-    hito(
-        logger,
-        f"[ETL] Fin de ingesta: {len(simbolos_procesados)}/{len(symbols)} símbolos procesados.",
+    exito = len(simbolos_procesados) > 0
+    logger.info(
+        "[ETL] Fin de ingesta: procesados=%d/%d exito=%s duracion_s=%.2f.",
+        len(simbolos_procesados),
+        len(symbols),
+        exito,
+        time.perf_counter() - inicio_pipeline,
     )
-    return len(simbolos_procesados) > 0
+    return exito

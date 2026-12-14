@@ -4,10 +4,10 @@
 
 ```bash
 sudo apt update
-sudo apt install -y x11-xserver-utils python3-tk python3-venv util-linux
+sudo apt install -y x11-xserver-utils wmctrl xdotool xfce4-screenshooter python3-tk python3-venv util-linux
 ```
 
-`wmctrl`, `xdotool` y las dependencias de automatización de navegador ya no se usan.
+`wmctrl` y `xdotool` los usa `gemini_screen_control` para localizar, activar y validar la geometría de Chrome. `xfce4-screenshooter` es el capturador de pantalla principal; también se aceptan `gnome-screenshot`, `scrot` o ImageMagick `import`.
 
 ## Unidades
 
@@ -30,16 +30,17 @@ sudo systemctl enable --now binance-telegram-bot.service
 
 El bot requiere `telegram_control/.env` con `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CONTROL_CHAT_ID`.
 
-## Logs (una carpeta, tres archivos)
+## Logs (una carpeta, cuatro archivos)
 
 | Archivo | Contenido |
 |---|---|
 | `logs/pipeline.logs` | Detalle de ingesta, sin importar si la lanzó el timer o Telegram. |
 | `logs/orquestador.log` | Hitos de orquestador/suborquestadores y salida del launcher. |
 | `logs/telegram.log` | Bot y salida del pipeline lanzado desde Telegram. |
+| `logs/gemini.log` | Detalle del control de pantalla de Gemini: ventana, capturas, clics, métricas y esperas. |
 
 ```bash
-tail -f logs/pipeline.logs logs/orquestador.log logs/telegram.log
+tail -f logs/pipeline.logs logs/orquestador.log logs/telegram.log logs/gemini.log
 ```
 
 En `logs/` también viven locks y hashes operativos: `pipeline.lock`, `telegram_bot.lock`, `.requirements.hash`, `.telegram_requirements.hash`.

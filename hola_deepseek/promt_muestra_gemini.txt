@@ -1,0 +1,134 @@
+```python
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import matplotlib.gridspec as gridspec
+
+df = pd.read_csv("Bitcoin_1412_1453_5.csv")
+df["dt"] = pd.to_datetime(df["fecha_local"])
+df = df.sort_values("dt").reset_index(drop=True)
+
+df["bb_mid"] = df["close"].rolling(window=20).mean()
+df["bb_std"] = df["close"].rolling(window=20).std()
+df["bb_upper"] = df["bb_mid"] + 2.0 * df["bb_std"]
+df["bb_lower"] = df["bb_mid"] - 2.0 * df["bb_std"]
+
+sub = df[df["dt"] >= "2026-12-14 11:30:00"].copy().reset_index(drop=True)
+sx = np.arange(len(sub))
+
+print("Latest row (14:45):")
+last = sub.iloc[-1]
+print(f"Close={last['close']:.1f}, High={last['high']:.1f}, Low={last['low']:.1f}")
+print(f"BB Upper={last['bb_upper']:.1f}, BB Mid={last['bb_mid']:.1f}, BB Lower={last['bb_lower']:.1f}")
+print(f"Top Positions={last['top_positions_ratio']:.4f}, Global L/S={last['global_ls_ratio']:.4f}")
+print(f"Sub min low={sub['low'].min():.1f}, sub max high={sub['high'].max():.1f}")
+print(f"Sub min Top Pos={sub['top_positions_ratio'].min():.4f}, max Top Pos={sub['top_positions_ratio'].max():.4f}")
+
+plt.rcParams["font.sans-serif"] = "DejaVu Sans"
+plt.rcParams["axes.edgecolor"] = "#CBD5E1"
+plt.rcParams["axes.linewidth"] = 0.8
+
+fig = plt.figure(figsize=(15.5, 9.8), dpi=160)
+fig.patch.set_facecolor("white")
+gs = gridspec.GridSpec(2, 1, height_ratios=[1.85, 1.1], hspace=0.18)
+
+# Panel 1: Candles + BB (20,2) + Thick Trigger/Invalidation Lines
+ax1 = fig.add_subplot(gs[0])
+for i, row in sub.iterrows():
+    c = "#16A34A" if row["close"] >= row["open"] else "#DC2626"
+    ax1.plot([i, i], [row["low"], row["high"]], color=c, linewidth=1.15, zorder=3)
+    lo = min(row["open"], row["close"])
+    h = max(abs(row["close"] - row["open"]), 2.5)
+    ax1.bar(i, h, bottom=lo, width=0.58, color=c, edgecolor=c, zorder=4)
+
+ax1.plot(sx, sub["bb_upper"], color="#0284C7", linewidth=1.35, linestyle="-", label="BB Superior (20,2)", zorder=5)
+ax1.plot(sx, sub["bb_mid"], color="#64748B", linewidth=1.15, linestyle="--", label="BB Media SMA20", zorder=5)
+ax1.plot(sx, sub["bb_lower"], color="#0284C7", linewidth=1.35, linestyle="-", label="BB Inferior (20,2)", zorder=5)
+ax1.fill_between(sx, sub["bb_lower"], sub["bb_upper"], color="#38BDF8", alpha=0.07, zorder=2)
+
+ax1.axhline(46632.2, color="#16A34A", linestyle="--", linewidth=2.8, label="Gatillo Alcista: 46,632–46,645", zorder=6)
+ax1.axhline(46438.7, color="#DC2626", linestyle=":", linewidth=2.8, label="Invalidación Bajista: 46,430–46,439", zorder=6)
+
+ax1.annotate("ALCISTA PRECIO: Cierre 5m > 46,632–46,645\nRumbo a BB Superior y 46,868 → 47,250",
+             xy=(len(sub) - 6, 46632.2), xytext=(len(sub) - 24, 46790),
+             arrowprops=dict(arrowstyle="->", color="#16A34A", lw=1.4),
+             fontsize=8.0, fontweight="bold", color="#166534", zorder=7,
+             bbox=dict(boxstyle="round,pad=0.25", facecolor="#F0FDF4", edgecolor="#86EFAC"))
+
+ax1.annotate("BAJISTA PRECIO: Cierre 5m < 46,430–46,439\nRumbo a 46,000 → 45,620",
+             xy=(10, 46438.7), xytext=(12, 46455),
+             arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.4),
+             fontsize=8.0, fontweight="bold", color="#991B1B", zorder=7,
+             bbox=dict(boxstyle="round,pad=0.25", facecolor="#FEF2F2", edgecolor="#FCA5A5"))
+
+ax1.set_ylim(46380, 47250)
+ax1.set_title("BTC 5m (14 Dic): Bandas de Bollinger (20,2), Top Positions y Escenarios", fontsize=12.2, fontweight="bold", color="#0F172A", pad=10)
+ax1.set_ylabel("Precio BTC (USD)", fontsize=9.5, fontweight="bold")
+ax1.grid(True, linestyle="--", alpha=0.35)
+ax1.legend(loc="upper left", fontsize=7.8, ncol=2, frameon=True, facecolor="white")
+
+# Panel 2: Top Positions + Global L/S with clear Bull/Bear Zones
+ax2 = fig.add_subplot(gs[1], sharex=ax1)
+ax2_r = ax2.twinx()
+
+bull_tp = 1.825
+bear_tp = 1.815
+
+ax2.axhspan(bull_tp, 1.842, color="#16A34A", alpha=0.14, zorder=1)
+ax2.axhspan(1.800, bear_tp, color="#DC2626", alpha=0.14, zorder=1)
+ax2.axhline(bull_tp, color="#16A34A", linestyle="--", linewidth=2.2, label="Validación Alcista Top Pos: ≥ 1.825", zorder=5)
+ax2.axhline(bear_tp, color="#DC2626", linestyle=":", linewidth=2.2, label="Invalidación Bajista Top Pos: < 1.815", zorder=5)
+
+ax2.plot(sx, sub["top_positions_ratio"], color="#7C3AED", linewidth=2.0, label="Top Positions (Ballenas)", zorder=6)
+ax2_r.plot(sx, sub["global_ls_ratio"], color="#0D9488", linewidth=1.4, linestyle="--", alpha=0.85, label="Global L/S (Retail)", zorder=4)
+
+ax2.annotate("VALIDACIÓN ALCISTA: Top Pos ≥ 1.825\n(Ballenas sostienen compras en 1.832)",
+             xy=(len(sub) - 3, 1.8325), xytext=(len(sub) - 23, 1.833),
+             arrowprops=dict(arrowstyle="->", color="#16A34A", lw=1.3),
+             fontsize=7.8, fontweight="bold", color="#166534", zorder=7,
+             bbox=dict(boxstyle="round,pad=0.22", facecolor="#F0FDF4", edgecolor="#86EFAC"))
+
+ax2.annotate("INVALIDACIÓN BAJISTA: Top Pos < 1.815\n(Descarga de ballenas pierde soporte)",
+             xy=(5, 1.808), xytext=(7, 1.804),
+             arrowprops=dict(arrowstyle="->", color="#DC2626", lw=1.3),
+             fontsize=7.8, fontweight="bold", color="#991B1B", zorder=7,
+             bbox=dict(boxstyle="round,pad=0.22", facecolor="#FEF2F2", edgecolor="#FCA5A5"))
+
+ax2.set_ylim(1.800, 1.842)
+ax2.set_ylabel("Top Positions", fontsize=9.5, fontweight="bold", color="#7C3AED")
+ax2_r.set_ylabel("Global L/S", fontsize=9.5, fontweight="bold", color="#0D9488")
+ax2.grid(True, linestyle="--", alpha=0.35)
+
+tick_pos = list(range(0, len(sub), 4))
+if len(sub) - 1 not in tick_pos:
+    tick_pos.append(len(sub) - 1)
+ax2.set_xticks(tick_pos)
+ax2.set_xticklabels([sub.loc[i, "dt"].strftime("%H:%M") for i in tick_pos], rotation=25, fontsize=8.5)
+plt.setp(ax1.get_xticklabels(), visible=False)
+
+l1, lb1 = ax2.get_legend_handles_labels()
+l2, lb2 = ax2_r.get_legend_handles_labels()
+ax2.legend(l1 + l2, lb1 + lb2, loc="lower left", fontsize=7.6, ncol=2, frameon=True, facecolor="white")
+
+plt.savefig("escenarios_claros_btc_final.png", bbox_inches="tight")
+print("Gráfico final guardado.")
+
+
+```
+
+```text
+Latest row (14:45):
+Close=46571.9, High=46614.9, Low=46560.0
+BB Upper=46856.1, BB Mid=46675.4, BB Lower=46494.8
+Top Positions=1.8321, Global L/S=2.3267
+Sub min low=46438.7, sub max high=46879.4
+Sub min Top Pos=1.8041, max Top Pos=1.8343
+Gráfico final guardado.
+
+
+```
+
+* **Escenario alcista:** Si el precio cierra una vela de 5m por encima de **`$46,632 – $46,645`** (superando la banda inferior de Bollinger en `$46,495` hacia la media SMA20 en `$46,675`) y **Top Positions** se mantiene en la zona verde (`≥ 1.825`, actualmente `1.8321`), se valida la absorción de ballenas y la cobertura de cortos con objetivo hacia la banda superior en **`$46,856 – $46,868`** y extensión a **`$47,250 – $47,280`**.
+* **Escenario bajista:** Si el precio perfora y cierra una vela de 5m por debajo de **`$46,430 – $46,439`** y **Top Positions** cae a la zona roja (`< 1.815`), se invalida la defensa institucional y se activa presión bajista hacia **`$46,000`** y el soporte mayor en **`$45,620`**.
+
+**Escenario previo:** **Continúa en proceso** — El precio permanece comprimido entre `$46,560` y `$46,572` sin cerrar aún sobre `$46,632–$46,645` ni romper debajo de `$46,430–$46,439`, mientras `Top Positions` (`1.8321`) sostiene la validación alcista sobre `≥ 1.825` y calibramos los niveles dinámicos de Bollinger `(20,2)` (`$46,495` inferior, `$46,675` media, `$46,856` superior).

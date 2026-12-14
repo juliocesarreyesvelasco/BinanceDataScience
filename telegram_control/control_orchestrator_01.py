@@ -131,23 +131,33 @@ class JobManager:
         return "(sin log)"
 
     async def try_start(self, mode: str) -> StartResult:
+        LOGGER.info("[CONTROL] Solicitud de inicio: modo=%s", mode)
         if mode not in MODES:
-            return StartResult(False, f"Modo desconocido: {mode}")
+            reason = f"Modo desconocido: {mode}"
+            LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+            return StartResult(False, reason)
 
         async with self._start_lock:
             if self._proc is not None and self._proc.returncode is None:
-                return StartResult(False, "Ya hay una ejecución en curso en este bot.")
+                reason = "Ya hay una ejecución en curso en este bot."
+                LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
             if self._lock_is_held():
-                return StartResult(False, "Ya hay una ejecución en curso (timer, manual o bot).")
+                reason = "Ya hay una ejecución en curso (timer, manual o bot)."
+                LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
 
             if not self.pipeline_python.exists():
-                return StartResult(
-                    False,
+                reason = (
                     f"No existe el intérprete del pipeline: {self.pipeline_python}. "
-                    "Ejecuta launcher.sh una vez para crear el venv.",
+                    "Ejecuta launcher.sh una vez para crear el venv."
                 )
+                LOGGER.error("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
             if not self.pipeline_script.exists():
-                return StartResult(False, f"No existe el orquestador del pipeline: {self.pipeline_script}")
+                reason = f"No existe el orquestador del pipeline: {self.pipeline_script}"
+                LOGGER.error("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
 
             self.lock_file.parent.mkdir(parents=True, exist_ok=True)
             self.log_file.parent.mkdir(parents=True, exist_ok=True)
@@ -157,17 +167,27 @@ class JobManager:
                 fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 os.close(lock_fd)
-                return StartResult(False, "Ya hay una ejecución en curso (timer, manual o bot).")
+                reason = "Ya hay una ejecución en curso (timer, manual o bot)."
+                LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
 
             try:
                 log_fh = open(self.log_file, "ab", buffering=0)
             except OSError as exc:
                 os.close(lock_fd)
-                return StartResult(False, f"No se pudo abrir el log: {exc}")
+                reason = f"No se pudo abrir el log: {exc}"
+                LOGGER.error("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
+                return StartResult(False, reason)
 
             offset = os.fstat(log_fh.fileno()).st_size
             cmd = [str(self.pipeline_python), str(self.pipeline_script), *MODES[mode]["flags"]]
-            LOGGER.info("Lanzando pipeline: %s (cwd=%s)", " ".join(cmd), self.project_root)
+            LOGGER.info(
+                "[CONTROL] Lanzando pipeline: %s (cwd=%s, lock=%s, log=%s)",
+                " ".join(cmd),
+                self.project_root,
+                self.lock_file,
+                self.log_file,
+            )
 
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -180,7 +200,7 @@ class JobManager:
             except Exception as exc:
                 log_fh.close()
                 os.close(lock_fd)
-                LOGGER.exception("No se pudo lanzar el pipeline")
+                LOGGER.exception("[CONTROL] No se pudo lanzar el pipeline (modo=%s)", mode)
                 return StartResult(False, f"No se pudo lanzar el pipeline: {exc}")
 
             self._proc = proc
@@ -190,7 +210,13 @@ class JobManager:
             self._mode = mode
             self._started_monotonic = time.monotonic()
             self._started_wall = datetime.now(timezone.utc)
-            LOGGER.info("Pipeline lanzado (pid=%s, modo=%s)", proc.pid, mode)
+            LOGGER.info(
+                "[CONTROL] Pipeline lanzado: pid=%s modo=%s inicio_utc=%s offset_log=%d",
+                proc.pid,
+                mode,
+                self._started_wall.isoformat(timespec="seconds"),
+                offset,
+            )
             return StartResult(True, None, mode)
 
     async def wait(self) -> JobResult:
@@ -207,7 +233,14 @@ class JobManager:
             tail = self._tail(self._offset)
             self._cleanup()
 
-        LOGGER.info("Pipeline terminó (modo=%s, código=%s, duración=%.1fs)", mode, returncode, duration)
+        LOGGER.info(
+            "[CONTROL] Pipeline terminó: modo=%s código=%s duracion_s=%.2f "
+            "lineas_tail=%d.",
+            mode,
+            returncode,
+            duration,
+            len(tail.splitlines()),
+        )
         return JobResult(mode, returncode, duration, tail)
 
     def _tail(self, offset: int, lines: int = 20) -> str:
@@ -245,6 +278,12 @@ class JobManager:
 
 async def _run_standalone(mode: str, dry_run: bool) -> int:
     manager = JobManager()
+    LOGGER.info(
+        "[CONTROL] Ejecución standalone: mode=%s dry_run=%s cwd=%s.",
+        mode,
+        dry_run,
+        manager.project_root,
+    )
     if dry_run:
         cmd = [str(manager.pipeline_python), str(manager.pipeline_script), *MODES[mode]["flags"]]
         print("Comando:", " ".join(cmd))
@@ -255,10 +294,17 @@ async def _run_standalone(mode: str, dry_run: bool) -> int:
 
     start = await manager.try_start(mode)
     if not start.started:
+        LOGGER.error("[CONTROL] Standalone no pudo iniciar: %s", start.reason)
         print(f"[ERROR] {start.reason}", file=sys.stderr)
         return 1
 
     result = await manager.wait()
+    LOGGER.info(
+        "[CONTROL] Standalone finalizado: modo=%s código=%s duracion_s=%.2f.",
+        result.mode,
+        result.returncode,
+        result.duration_s,
+    )
     print(f"Modo: {result.mode}")
     print(f"Código: {result.returncode}")
     print(f"Duración: {result.duration_s:.1f}s")
@@ -275,6 +321,11 @@ def main() -> int:
     parser.add_argument("--mode", choices=sorted(MODES), default="ingest", help="Modo de ejecución.")
     parser.add_argument("--dry-run", action="store_true", help="Solo imprime el comando que se ejecutaría.")
     args = parser.parse_args()
+    LOGGER.info(
+        "[CONTROL] Inicio de control_orchestrator_01: pid=%s argv=%s.",
+        os.getpid(),
+        sys.argv,
+    )
 
     return asyncio.run(_run_standalone(args.mode, args.dry_run))
 
