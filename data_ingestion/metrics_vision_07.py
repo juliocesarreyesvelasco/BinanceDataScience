@@ -66,7 +66,6 @@ RENOMBRES_VISION = {
     "sum_toptrader_long_short_ratio": "top_positions_ratio",
     "sum_taker_long_short_vol_ratio": "taker_buy_sell_ratio",
 }
-COLUMNAS_VISION = ["create_time", *RENOMBRES_VISION]
 COLUMNAS_BACKFILL = ["timestamp", *RENOMBRES_VISION.values()]
 
 # Columnas de la vela necesarias para reconstruir el taker.
@@ -228,7 +227,7 @@ def descargar_dia(
                     temporal.replace(archivo)
                     return parsear_dia(res.content)
             elif res.status_code == 404:
-                logger.info("[vision] %s %s: sin archivo (404)", symbol, fecha)
+                logger.debug("[vision] %s %s: sin archivo (404)", symbol, fecha)
                 return pd.DataFrame(columns=COLUMNAS_BACKFILL)
             else:
                 logger.warning(
@@ -366,7 +365,7 @@ def backfill_symbol(
             if not frame.empty:
                 resultados[dia] = frame
             if completadas % 100 == 0 or completadas == len(dias):
-                logger.info("[vision] %s: %d/%d días", symbol, completadas, len(dias))
+                logger.debug("[vision] %s: %d/%d días", symbol, completadas, len(dias))
             if pausa:
                 time.sleep(pausa)
 
@@ -376,7 +375,7 @@ def backfill_symbol(
 
     df_vision = pd.concat(resultados.values(), ignore_index=True)
     df_vision = df_vision.drop_duplicates(subset=["timestamp"], keep="last")
-    logger.info("[vision] %s: %d filas 5m únicas.", symbol, len(df_vision))
+    logger.debug("[vision] %s: %d filas 5m únicas.", symbol, len(df_vision))
 
     fecha_procesamiento = datetime.now(consolidator.ZONA_HORARIA).isoformat(timespec="seconds")
     resumen: dict[str, int] = {}
@@ -386,7 +385,7 @@ def backfill_symbol(
             (columnas_tf["timestamp"] >= inicio) & (columnas_tf["timestamp"] <= fin)
         ]
         if columnas_tf.empty:
-            logger.info("[vision] %s %s: sin filas en el hueco.", symbol, tf)
+            logger.debug("[vision] %s %s: sin filas en el hueco.", symbol, tf)
             continue
 
         archivo_klines = out_dir / f"dataset_analisis_{tf}.csv"
@@ -432,7 +431,7 @@ def backfill_symbol(
                         symbol, tf, marcador.name,
                     )
             total += len(sub)
-            logger.info(
+            logger.debug(
                 "[vision] %s %s %s -> %s: +%d filas (incorporadas=%d actualizadas=%d) | total maestro: %d",
                 symbol, tf, _fecha_utc(lote_inicio), _fecha_utc(lote_fin),
                 len(sub), stats.get("nuevos_reales", 0), stats.get("actualizados", 0),

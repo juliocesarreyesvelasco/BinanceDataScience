@@ -289,9 +289,17 @@ def cargar_funding_master(out_dir: Path) -> pd.DataFrame:
     df = df.sort_values("fundingTime").reset_index(drop=True)
     return df.reindex(columns=COLUMNAS_FUNDING_MASTER)
 
-def actualizar_master_funding(symbol: str, nuevos: list, out_dir: Path, logger, fecha_procesamiento: str) -> pd.DataFrame:
+def actualizar_master_funding(
+    symbol: str,
+    nuevos: list,
+    out_dir: Path,
+    logger,
+    fecha_procesamiento: str,
+    df_old: pd.DataFrame = None,
+) -> pd.DataFrame:
     archivo = out_dir / "funding_rates_master.csv"
-    df_old = cargar_funding_master(out_dir)
+    if df_old is None:
+        df_old = cargar_funding_master(out_dir)
     df_new = _normalizar_funding(symbol, nuevos, fecha_procesamiento)
     if df_new.empty:
         return df_old
@@ -307,7 +315,7 @@ def actualizar_master_funding(symbol: str, nuevos: list, out_dir: Path, logger, 
     df_final = pd.concat([df_old, df_new], ignore_index=True) if not df_old.empty else df_new
     df_final = df_final.reindex(columns=COLUMNAS_FUNDING_MASTER)
     storage.escribir_csv(df_final, archivo)
-    logger.info(f"[funding] {symbol}: +{len(df_new)} nuevos. Total: {len(df_final)} filas.")
+    logger.debug(f"[funding] {symbol}: +{len(df_new)} nuevos. Total: {len(df_final)} filas.")
     return df_final
 
 def cargar_master_sentimiento(out_dir: Path, tf: str) -> pd.DataFrame:
@@ -452,7 +460,7 @@ def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir:
         else:
             storage.escribir_csv(df_final, archivo)
         stats["written"] = True
-        logger.info(
+        logger.debug(
             f"[sentimiento] {symbol} {tf}: +{nuevos_reales} nuevos, "
             f"{actualizados} actualizados, {len(df_final)} filas "
             f"({'append' if stats.get('append') else 'reescritura'})."
@@ -547,12 +555,6 @@ def concatenar_dataset(df_hist: pd.DataFrame, df_tail: pd.DataFrame) -> pd.DataF
     return df.reindex(columns=COLUMNAS_DATASET)
 
 
-def guardar_dataset(df: pd.DataFrame, out_dir: Path, tf: str) -> Path:
-    archivo = out_dir / f"dataset_analisis_{tf}.csv"
-    storage.escribir_csv(df, archivo)
-    return archivo
-
-
 def guardar_dataset_incremental(
     df: pd.DataFrame,
     df_tail: pd.DataFrame,
@@ -602,7 +604,7 @@ def auditar_dataset(logger, symbol: str, tf: str, filas_previas: int, filas_nuev
         actualizadas = max(0, filas_nuevas - incorporadas)
     cobertura_sent = int(df_dataset["oi_sum_open_interest"].notna().sum()) if "oi_sum_open_interest" in df_dataset.columns else 0
     cobertura_fund = int(df_dataset["fundingRate"].notna().sum()) if "fundingRate" in df_dataset.columns else 0
-    logger.info(
+    logger.debug(
         f"[DATASET] {symbol} {tf} | Previas: {filas_previas} | Nuevas: {filas_nuevas} "
         f"| Incorporadas: {incorporadas} | Actualizadas: {actualizadas} "
         f"| Finales: {filas} | Sent: {cobertura_sent} | Fund: {cobertura_fund}"

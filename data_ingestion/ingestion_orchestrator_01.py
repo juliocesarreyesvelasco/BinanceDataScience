@@ -22,7 +22,6 @@ DATA_DIR_DEFAULT = PROJECT_ROOT / "outputs" / "data"
 OUTPUTS_DIR = PROJECT_ROOT / "outputs"
 
 PARES = ["BNBUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "BTCUSDT", "ZECUSDT"]
-#PARES = ["BTCUSDT"]
 TIMEFRAMES = ["5m", "15m", "12h"]
 DIAS_LOTE_KLINES = {"5m": 30, "15m": 30, "12h": 180}
 RETENCION_DIAS_SENTIMIENTO = 28
@@ -48,10 +47,9 @@ def _obtener_klines_rango(client, symbol: str, tf: str, start_ms: int, end_ms: i
     while cursor < end_ms:
         fin = min(cursor + paso, int(end_ms))
         todos.extend(fetcher.obtener_klines_api(client, symbol, tf, cursor, fin, logger))
-        if fin <= cursor:
-            break
         cursor = fin
-        time.sleep(PAUSA_SEGUNDOS)
+        if cursor < int(end_ms):
+            time.sleep(PAUSA_SEGUNDOS)
     return todos
 
 
@@ -62,10 +60,9 @@ def _obtener_funding_rango(client, symbol: str, start_ms: int, end_ms: int, logg
     while cursor < end_ms:
         fin = min(cursor + paso, int(end_ms))
         todos.extend(fetcher.obtener_funding_rates(client, symbol, cursor, fin, logger))
-        if fin <= cursor:
-            break
         cursor = fin
-        time.sleep(PAUSA_SEGUNDOS)
+        if cursor < int(end_ms):
+            time.sleep(PAUSA_SEGUNDOS)
     return todos
 
 
@@ -115,14 +112,14 @@ def _planificar_rangos_sentimiento(symbol: str, tf: str, df_master, ahora_utc: d
     solape = SOLAPE_PERIODOS_SENTIMIENTO * intervalo
 
     if df_master is None or df_master.empty or "timestamp" not in df_master.columns:
-        return [(piso, ahora_ms)], True
+        return [(piso, ahora_ms)]
 
     ultimo = int(df_master["timestamp"].max())
     if ultimo < piso:
         logger.warning(f"[{symbol.upper()}] {tf}: maestro desactualizado (último {ultimo} < piso {piso}).")
 
     if _requiere_reconciliacion(df_master, inicio_dia_ms):
-        return [(piso, ahora_ms)], True
+        return [(piso, ahora_ms)]
 
     rangos = [(max(ultimo - solape, piso), ahora_ms)]
     for inicio_hueco, fin_hueco in consolidator.detectar_huecos_timestamps(df_master, tf, desde_ms=piso, hasta_ms=ahora_ms):
@@ -135,38 +132,43 @@ def _planificar_rangos_sentimiento(symbol: str, tf: str, df_master, ahora_utc: d
     if len(parciales) > UMBRAL_REPARACION_COMPLETA:
         # Muchos huecos dispersos: sale más barato re-barrer la ventana completa
         # que pedir un lote por hueco.
-        logger.info(
+        logger.debug(
             f"[{symbol.upper()}] {tf}: {len(parciales)} huecos dispersos; "
             "reparación completa de la ventana de retención."
         )
         rangos.append((piso, ahora_ms))
     elif parciales:
-        logger.info(f"[{symbol.upper()}] {tf}: {len(parciales)} rango(s) con columnas vacías a reparar.")
+        logger.debug(f"[{symbol.upper()}] {tf}: {len(parciales)} rango(s) con columnas vacías a reparar.")
         rangos.extend(parciales)
 
-    return _fusionar_rangos(rangos), False
+    return _fusionar_rangos(rangos)
 
 
 # CORRECCIÓN: Ahora recibe api_key como argumento en vez de llamar a os.getenv
-def _obtener_sentimiento(session: requests.Session, api_key: str, symbol: str, tf: str, rangos: list, logger):
+def _obtener_sentimiento(
+    session: requests.Session,
+    api_key: str,
+    symbol: str,
+    tf: str,
+    rangos: list,
+    logger,
+) -> dict:
     acumulado = {metrica: [] for metrica in consolidator.RENOMBRES_SENTIMIENTO}
-    intervalo = consolidator.INTERVALO_MS[tf]
-    lote_ms = PUNTOS_POR_LOTE_SENTIMIENTO * intervalo
-    peticiones = 0
+    lote_ms = PUNTOS_POR_LOTE_SENTIMIENTO * consolidator.INTERVALO_MS[tf]
     for inicio_ms, fin_ms in rangos:
         cursor = int(inicio_ms)
         while cursor < int(fin_ms):
             fin = min(cursor + lote_ms, int(fin_ms))
-            datos, intentos = fetcher.obtener_metricas_sentimiento(session, api_key, symbol, tf, cursor, fin, logger)
-            peticiones += intentos
+            datos = fetcher.obtener_metricas_sentimiento(
+                session, api_key, symbol, tf, cursor, fin, logger
+            )
             for metrica, lista in datos.items():
                 if metrica in acumulado:
                     acumulado[metrica].extend(lista)
-            if fin <= cursor:
-                break
             cursor = fin
-            time.sleep(PAUSA_ENTRE_LOTES)
-    return acumulado, peticiones
+            if cursor < int(fin_ms):
+                time.sleep(PAUSA_ENTRE_LOTES)
+    return acumulado
 
 
 def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: bool = True, logger=None) -> bool:
@@ -198,18 +200,12 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
 
     simbolos_procesados = []
     logger.info(
-        "[ETL] Inicio de ingesta: pid=%s symbols=%s timeframes=%s data_dir=%s "
-        "out_dir=%s exportar=%s ahora_utc=%s pasos=%d.",
-        os.getpid(),
+        "[ETL] Inicio de ingesta: symbols=%s timeframes=%s exportar=%s.",
         symbols,
         TIMEFRAMES,
-        base_data,
-        OUTPUTS_DIR,
         exportar,
-        ahora_utc.isoformat(timespec="seconds"),
-        total_steps,
     )
-    logger.info(
+    logger.debug(
         "[ETL] Parámetros: pausa_lotes_s=%.2f pausa_segundos_s=%.2f "
         "dias_reconstruccion_cola=%d retencion_sentimiento_dias=%d "
         "umbral_reparacion_completa=%d.",
@@ -242,11 +238,8 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     continue
 
                 fecha_procesamiento = datetime.now(consolidator.ZONA_HORARIA).isoformat(timespec="seconds")
-                logger.info("=======================================================================")
-                logger.info(f"CONSTRUYENDO DATASETS PARA: {symbol.upper()}")
-                logger.info("=======================================================================")
-                logger.info(
-                    "[ETL] [%s] Inicio de ingesta: fecha_procesamiento=%s data_dir=%s.",
+                logger.debug(
+                    "[ETL] [%s] Inicio: fecha_procesamiento=%s data_dir=%s.",
                     symbol.upper(),
                     fecha_procesamiento,
                     out_dir,
@@ -258,8 +251,10 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 df_fund_old = consolidator.cargar_funding_master(out_dir)
                 desde_fund = int(df_fund_old["fundingTime"].max()) if not df_fund_old.empty else fecha_inicio_global_ms
                 nuevos_fund = _obtener_funding_rango(client, symbol, desde_fund, fecha_fin_ms, logger)
-                df_fund = consolidator.actualizar_master_funding(symbol, nuevos_fund, out_dir, logger, fecha_procesamiento)
-                logger.info(
+                df_fund = consolidator.actualizar_master_funding(
+                    symbol, nuevos_fund, out_dir, logger, fecha_procesamiento, df_old=df_fund_old
+                )
+                logger.debug(
                     "[ETL] [%s] Funding completado: descargados=%d duracion_s=%.2f.",
                     symbol.upper(),
                     len(nuevos_fund),
@@ -340,10 +335,10 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     df_klines_tail = consolidator.combinar_klines(df_old_tail, df_nuevos)
 
                     df_sent_old = consolidator.cargar_master_sentimiento(out_dir, tf)
-                    rangos_sent, recuperacion_sent = _planificar_rangos_sentimiento(symbol, tf, df_sent_old, ahora_utc, inicio_dia_ms, logger)
-                    metricas, peticiones_sent = _obtener_sentimiento(session, API_KEY, symbol, tf, rangos_sent, logger)
+                    rangos_sent = _planificar_rangos_sentimiento(symbol, tf, df_sent_old, ahora_utc, inicio_dia_ms, logger)
+                    metricas = _obtener_sentimiento(session, API_KEY, symbol, tf, rangos_sent, logger)
 
-                    df_sent, stats_sent = consolidator.actualizar_master_sentimiento(
+                    df_sent, _ = consolidator.actualizar_master_sentimiento(
                         symbol, tf, metricas, out_dir, logger, fecha_procesamiento, df_old=df_sent_old
                     )
 
@@ -375,13 +370,13 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                             len(df_hist), filas_previas, logger=logger,
                         )
                         if uso_truncado:
-                            logger.info(
+                            logger.debug(
                                 f"[DATASET] {symbol} {tf}: cola reemplazada "
                                 "con truncado+append (historia intacta)."
                             )
                         if reconstruir_por_backfill:
                             marcador_backfill.unlink(missing_ok=True)
-                            logger.info(
+                            logger.debug(
                                 f"[{symbol.upper()}] {tf}: backfill de sentimiento "
                                 "propagado al dataset."
                             )
@@ -394,7 +389,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                             hubo_relleno=hubo_relleno,
                         )
 
-                    logger.info(
+                    logger.debug(
                         "[ETL] [%s] %s completado: filas_previas=%d filas_nuevas=%d "
                         "filas_dataset=%d escribio=%s reconstruccion_completa=%s "
                         "relleno=%s duracion_s=%.2f.",
@@ -421,7 +416,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 if symbol not in simbolos_procesados:
                     simbolos_procesados.append(symbol)
                 logger.info(
-                    "[ETL] [%s] Ingesta finalizada: duracion_s=%.2f.",
+                    "[ETL] [%s] Completado: duracion_s=%.2f.",
                     symbol.upper(),
                     time.perf_counter() - inicio_symbol,
                 )
@@ -432,11 +427,6 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
         if exportar:
             progress_banner.update("Exportando snapshots compactos...", increment=0)
             try:
-                logger.info(
-                    "[ETL] Iniciando exportación de snapshots: out_dir=%s timeframes=%s.",
-                    OUTPUTS_DIR,
-                    TIMEFRAMES,
-                )
                 inicio_export = time.perf_counter()
                 resultados = export_outputs.ejecutar_exportacion(
                     data_dir=base_data,
@@ -444,55 +434,17 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                     timeframes=TIMEFRAMES,
                     ahora_ms=int(datetime.now(timezone.utc).timestamp() * 1000),
                 )
-                duracion_export = time.perf_counter() - inicio_export
-                creados = sum(1 for r in resultados if r.get("creado_desde_cero"))
-                con_append = sum(
-                    1
-                    for r in resultados
-                    if not r.get("creado_desde_cero")
-                    and int(r.get("filas_agregadas", 0)) > 0
-                )
-                sin_filas_nuevas = sum(
-                    1
-                    for r in resultados
-                    if not r.get("creado_desde_cero")
-                    and int(r.get("filas_agregadas", 0)) == 0
-                )
-                con_recorte = sum(1 for r in resultados if r.get("con_recorte"))
-                renombrados = sum(1 for r in resultados if r.get("renombrado"))
-                filas_agregadas = sum(
-                    int(r.get("filas_agregadas", 0)) for r in resultados
-                )
-                filas_eliminadas = sum(
-                    int(r.get("filas_eliminadas", 0)) for r in resultados
-                )
-                filas_resultado = sum(
-                    int(r.get("filas_resultado", 0)) for r in resultados
-                )
-                bytes_agregados = sum(
-                    int(r.get("bytes_agregados", 0)) for r in resultados
-                )
-                bytes_reescritos = sum(
-                    int(r.get("bytes_reescritos", 0)) for r in resultados
-                )
+                resumen = export_outputs.resumir_resultados_exportacion(resultados)
                 logger.info(
-                    "[ETL] Exportación de snapshots finalizada: archivos=%d "
-                    "creados=%d con_append=%d sin_filas_nuevas=%d con_recorte=%d "
-                    "renombrados=%d filas_agregadas=%d filas_eliminadas=%d "
-                    "filas_resultado=%d bytes_agregados=%d bytes_reescritos=%d "
-                    "duracion_s=%.2f -> %s",
-                    len(resultados),
-                    creados,
-                    con_append,
-                    sin_filas_nuevas,
-                    con_recorte,
-                    renombrados,
-                    filas_agregadas,
-                    filas_eliminadas,
-                    filas_resultado,
-                    bytes_agregados,
-                    bytes_reescritos,
-                    duracion_export,
+                    "[ETL] Snapshots exportados: archivos=%d filas=%d duracion_s=%.2f.",
+                    resumen["archivos"],
+                    resumen["filas_agregadas"],
+                    time.perf_counter() - inicio_export,
+                )
+                logger.debug(
+                    "[ETL] Exportación: bytes_agregados=%d bytes_reescritos=%d out_dir=%s.",
+                    resumen["bytes_agregados"],
+                    resumen["bytes_reescritos"],
                     OUTPUTS_DIR,
                 )
                 progress_banner.update("Exportación finalizada.", increment=1)

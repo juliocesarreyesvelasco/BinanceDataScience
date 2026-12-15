@@ -2,7 +2,6 @@
 import argparse
 import io
 import logging
-import os
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,6 +10,7 @@ import pandas as pd
 import requests
 from dateutil.relativedelta import relativedelta
 
+import core_storage_04 as storage
 from log_config_00 import PIPELINE_LOG, configurar_logger
 
 COLUMNAS_KLINES = [
@@ -34,7 +34,7 @@ def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: 
         try:
             res = requests.get(url, timeout=20)
             if res.status_code == 200:
-                logger.info(f"[binance_vision] {symbol} {tf}: Descargando {mes_str}...")
+                logger.debug(f"[binance_vision] {symbol} {tf}: Descargando {mes_str}...")
                 with zipfile.ZipFile(io.BytesIO(res.content)) as z:
                     for filename in z.namelist():
                         with z.open(filename) as f:
@@ -65,9 +65,7 @@ def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: 
     df_master.sort_values("open_time_ms", inplace=True)
 
     archivo_csv = out_dir / f"binance_vision_klines_{tf}.csv"
-    temporal = archivo_csv.with_name(f".{archivo_csv.name}.tmp")
-    df_master.to_csv(temporal, index=False)
-    os.replace(temporal, archivo_csv)
+    storage.escribir_csv(df_master, archivo_csv)
     logger.info(f"[binance_vision] Archivo consolidado guardado: {archivo_csv.name} ({len(df_master)} filas)")
     return len(df_master)
 

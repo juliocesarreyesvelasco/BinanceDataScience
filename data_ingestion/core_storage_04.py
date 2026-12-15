@@ -8,10 +8,14 @@ def _ruta_temporal(archivo: Path) -> Path:
     return archivo.with_name(f".{archivo.name}.tmp")
 
 
-def escribir_csv(df: pd.DataFrame, archivo: Path):
+def escribir_csv(df: pd.DataFrame, archivo: Path) -> int:
+    """Escribe un CSV de forma atómica y devuelve su tamaño en bytes."""
+    archivo = Path(archivo)
+    archivo.parent.mkdir(parents=True, exist_ok=True)
     temporal = _ruta_temporal(archivo)
     df.to_csv(temporal, index=False)
     os.replace(temporal, archivo)
+    return archivo.stat().st_size
 
 
 def agregar_csv(df: pd.DataFrame, archivo: Path):
@@ -94,7 +98,3 @@ def reemplazar_cola_csv(
         fh.truncate(offset)
     df.to_csv(archivo, mode="a", header=False, index=False)
     return True
-
-
-def archivo_bloqueado(archivo: Path) -> bool:
-    return (archivo.parent / f".~lock.{archivo.name}#").exists()

@@ -82,29 +82,8 @@ def _pantalla_bloqueada() -> bool:
     return False
 
 
-def _nombres_snapshots_5m() -> set[str]:
-    """Nombres de snapshots 5m presentes antes de la corrida."""
-    if not SNAPSHOT_DIR_BTC.is_dir():
-        return set()
-    try:
-        return {
-            ruta.name
-            for ruta in SNAPSHOT_DIR_BTC.glob(PATRON_SNAPSHOT_5M)
-            if ruta.is_file()
-        }
-    except OSError:
-        return set()
-
-
-def _snapshot_5m_fresco(
-    desde: float, logger, previos: set[str]
-) -> Path | None:
-    """Último snapshot 5m generado o renombrado durante esta corrida.
-
-    El exportador puede renombrar un archivo ya existente a la nueva hora
-    (`Bitcoin_DDMM_HHMM_5.csv`) conservando su mtime. Por eso se compara
-    también contra los nombres presentes antes de la ingesta.
-    """
+def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
+    """Último snapshot 5m generado durante esta corrida."""
     if not SNAPSHOT_DIR_BTC.is_dir():
         logger.warning(
             "[MAIN] No existe el directorio de snapshots de BTC: %s", SNAPSHOT_DIR_BTC
@@ -122,12 +101,10 @@ def _snapshot_5m_fresco(
     if not candidatos:
         return None
     reciente = max(candidatos, key=lambda ruta: ruta.stat().st_mtime)
-    if reciente.name not in previos:
+    if reciente.stat().st_mtime >= desde:
         logger.info(
             "[MAIN] Snapshot de esta corrida detectado: %s.", reciente.name
         )
-        return reciente
-    if reciente.stat().st_mtime >= desde:
         return reciente
     logger.info(
         "[MAIN] El snapshot más reciente (%s) no se actualizó en esta corrida.",
@@ -266,8 +243,8 @@ def main():
         dest="forzar_gemini",
         action="store_true",
         help=(
-            "Ejecuta Gemini con el último snapshot disponible aunque el "
-            "exportador solo lo haya renombrado"
+            "Ejecuta Gemini con el último snapshot disponible aunque no "
+            "se haya actualizado en esta corrida"
         ),
     )
     args = parser.parse_args()
@@ -276,7 +253,6 @@ def main():
     etl_logger = logger_ingesta()
     inicio = time.perf_counter()
     inicio_wall = time.time()
-    snapshots_previos = _nombres_snapshots_5m()
 
     logger.info("=== INICIO DE PIPELINE ===")
     logger.info(
@@ -349,9 +325,7 @@ def main():
                     snapshot.name,
                 )
         else:
-            snapshot = _snapshot_5m_fresco(
-                inicio_wall, logger, snapshots_previos
-            )
+            snapshot = _snapshot_5m_fresco(inicio_wall, logger)
         if snapshot is None:
             logger.warning(
                 "[MAIN] Etapa Gemini omitida: no hay snapshot 5m de BTC "

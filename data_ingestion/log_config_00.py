@@ -1,6 +1,6 @@
 """log_config_00.py: Destinos de logging del proyecto (una carpeta, cuatro logs).
 
-- pipeline.logs: detalle de ingesta (Klines, funding, sentimiento, exportación).
+- pipeline.logs: hitos de ingesta y exportación; el detalle queda en DEBUG.
 - orquestador.log: hitos de orquestadores y del launcher.
 - telegram.log: bot y ejecución lanzada desde Telegram.
 - gemini.log: control de pantalla de Gemini (configurado en
@@ -40,15 +40,10 @@ def configurar_logger(nombre: str, ruta: Path, nivel: int = logging.INFO) -> log
 
 
 def logger_ingesta() -> logging.Logger:
-    """Logger detallado del ETL (independiente del logger de orquestación)."""
+    """Logger de hitos del ETL (independiente del logger de orquestación)."""
     return configurar_logger("binance_orquestador", PIPELINE_LOG)
 
 
 def logger_orquestador() -> logging.Logger:
     """Logger detallado del orquestador principal."""
     return configurar_logger("orquestador", ORQUESTADOR_LOG)
-
-
-def hito(logger: logging.Logger, mensaje: str, nivel: int = logging.INFO) -> None:
-    """Escribe un hito solo en el logger del proceso que lo invoca."""
-    logger.log(nivel, mensaje)
