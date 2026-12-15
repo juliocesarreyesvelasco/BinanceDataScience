@@ -8,7 +8,7 @@ Flujo:
 5. Abre el cuaderno TradingBitcoin y adjunta el snapshot 5m más reciente,
    localizándolo por OCR y verificando la tarjeta del composer.
 
-El detalle de ventana, capturas, clics y métricas se escribe en
+El detalle de ventana, OCR, clics y métricas se escribe en
 `logs/gemini.log`. No se conecta con orchestrator_01.py ni escribe en los logs
 del pipeline.
 """
@@ -80,11 +80,9 @@ def _snapshot_5m_mas_reciente():
 
 def _alertar_error(mensaje: str) -> None:
     try:
-        captura = pantalla.capturar_pantalla()
-        ruta = alertas.notificar_error(captura, mensaje)
-        _log(f"Captura de error guardada en {ruta.relative_to(cfg.PROJECT_ROOT)}.")
+        alertas.notificar_resultado(f"❌ Error flujo Gemini: {mensaje}")
     except Exception:
-        LOGGER.exception("No se pudo guardar o enviar la alerta de error.")
+        LOGGER.exception("No se pudo enviar la alerta de error.")
 
 
 def _cerrar_chrome(motivo: str) -> bool:
@@ -207,11 +205,6 @@ def _ejecutar_flujo() -> int:
             _log("El panel izquierdo ya estaba expandido.")
 
         _log(f"Estado final: {resultado.estado_final.value}.")
-        alertas.notificar_paso(
-            pantalla.capturar_pantalla(),
-            "Gemini listo",
-            "Chrome, sesión y panel verificados",
-        )
 
         try:
             archivo = _snapshot_5m_mas_reciente()
@@ -302,11 +295,6 @@ def _ejecutar_flujo() -> int:
             codigo = cfg.EXIT_RESPUESTA
             return codigo
         _log("Respaldo TXT enviado a Telegram.")
-        alertas.notificar_paso(
-            pantalla.capturar_pantalla(),
-            "Respuesta copiada y validada",
-            f"Caracteres: {len(texto)} · respaldo: {ruta_respaldo.name}",
-        )
 
         _log("Estructurando bullets para Telegram...")
         bullets = respuesta.extraer_bullets(texto)
@@ -350,11 +338,6 @@ def _ejecutar_flujo() -> int:
         if alerta_completitud:
             estado += " · ⚠️ Gemini reporta prompt limitado"
         alertas.notificar_resultado(estado)
-        alertas.notificar_paso(
-            pantalla.capturar_pantalla(),
-            "Flujo Gemini completado",
-            estado,
-        )
         _log(estado)
         return cfg.EXIT_OK
 

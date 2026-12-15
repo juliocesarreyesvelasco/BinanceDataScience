@@ -7,13 +7,11 @@ comparte con él el lock `logs/pipeline.lock`.
 
 from __future__ import annotations
 
-import argparse
 import asyncio
 import fcntl
 import logging
 import os
 import subprocess
-import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -21,9 +19,6 @@ from pathlib import Path
 
 CONTROL_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = CONTROL_DIR.parent
-PIPELINE_PYTHON = PROJECT_ROOT / "venv" / "bin" / "python"
-PIPELINE_SCRIPT = PROJECT_ROOT / "orchestrator_01.py"
-LOCK_FILE = PROJECT_ROOT / "logs" / "pipeline.lock"
 LOG_FILE = PROJECT_ROOT / "logs" / "telegram.log"
 
 MODES = {
@@ -47,7 +42,7 @@ EXIT_GEMINI_OMITIDO = 21
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 
-def configurar_logging_telegram(nombre: str = "telegram_control") -> logging.Logger:
+def configurar_logging_telegram() -> logging.Logger:
     """Logger único del bot: logs/telegram.log (raíz del proyecto)."""
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
@@ -60,7 +55,6 @@ def configurar_logging_telegram(nombre: str = "telegram_control") -> logging.Log
     return logger
 
 
-configurar_logging_telegram()
 LOGGER = logging.getLogger("telegram_control.orchestrator")
 
 
@@ -68,16 +62,13 @@ LOGGER = logging.getLogger("telegram_control.orchestrator")
 class StartResult:
     started: bool
     reason: str | None = None
-    mode: str | None = None
 
 
 @dataclass
 class JobResult:
-    mode: str
     returncode: int
     duration_s: float
     tail: str
-    error: str | None = None
 
 
 class JobManager:
@@ -88,7 +79,7 @@ class JobManager:
         self.pipeline_python = project_root / "venv" / "bin" / "python"
         self.pipeline_script = project_root / "orchestrator_01.py"
         self.lock_file = project_root / "logs" / "pipeline.lock"
-        self.log_file = PROJECT_ROOT / "logs" / "telegram.log"
+        self.log_file = project_root / "logs" / "telegram.log"
 
         self._start_lock = asyncio.Lock()
         self._proc: asyncio.subprocess.Process | None = None
@@ -97,12 +88,6 @@ class JobManager:
         self._offset = 0
         self._mode: str | None = None
         self._started_monotonic: float | None = None
-        self._started_wall: datetime | None = None
-
-    def is_busy(self) -> bool:
-        if self._proc is not None and self._proc.returncode is None:
-            return True
-        return self._lock_is_held()
 
     def _lock_is_held(self) -> bool:
         """True si otro proceso (timer, manual u orfandad) tiene el lock."""
@@ -154,10 +139,6 @@ class JobManager:
         async with self._start_lock:
             if self._proc is not None and self._proc.returncode is None:
                 reason = "Ya hay una ejecución en curso en este bot."
-                LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
-                return StartResult(False, reason)
-            if self._lock_is_held():
-                reason = "Ya hay una ejecución en curso (timer, manual o bot)."
                 LOGGER.warning("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
                 return StartResult(False, reason)
 
@@ -223,19 +204,18 @@ class JobManager:
             self._offset = offset
             self._mode = mode
             self._started_monotonic = time.monotonic()
-            self._started_wall = datetime.now(timezone.utc)
             LOGGER.info(
                 "[CONTROL] Pipeline lanzado: pid=%s modo=%s inicio_utc=%s offset_log=%d",
                 proc.pid,
                 mode,
-                self._started_wall.isoformat(timespec="seconds"),
+                datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 offset,
             )
-            return StartResult(True, None, mode)
+            return StartResult(True)
 
     async def wait(self) -> JobResult:
         if self._proc is None:
-            return JobResult("", -1, 0.0, "", "No hay ejecución en curso.")
+            return JobResult(-1, 0.0, "")
 
         proc = self._proc
         mode = self._mode or ""
@@ -255,7 +235,7 @@ class JobManager:
             duration,
             len(tail.splitlines()),
         )
-        return JobResult(mode, returncode, duration, tail)
+        return JobResult(returncode, duration, tail)
 
     def _tail(self, offset: int, lines: int = 20) -> str:
         try:
@@ -287,66 +267,3 @@ class JobManager:
         self._offset = 0
         self._mode = None
         self._started_monotonic = None
-        self._started_wall = None
-
-
-async def _run_standalone(mode: str, dry_run: bool) -> int:
-    manager = JobManager()
-    LOGGER.info(
-        "[CONTROL] Ejecución standalone: mode=%s dry_run=%s cwd=%s.",
-        mode,
-        dry_run,
-        manager.project_root,
-    )
-    if dry_run:
-        cmd = [str(manager.pipeline_python), str(manager.pipeline_script), *MODES[mode]["flags"]]
-        print("Comando:", " ".join(cmd))
-        print("cwd:", manager.project_root)
-        print("lock:", manager.lock_file)
-        print("log:", manager.log_file)
-        return 0
-
-    start = await manager.try_start(mode)
-    if not start.started:
-        LOGGER.error("[CONTROL] Standalone no pudo iniciar: %s", start.reason)
-        print(f"[ERROR] {start.reason}", file=sys.stderr)
-        return 1
-
-    result = await manager.wait()
-    LOGGER.info(
-        "[CONTROL] Standalone finalizado: modo=%s código=%s duracion_s=%.2f.",
-        result.mode,
-        result.returncode,
-        result.duration_s,
-    )
-    print(f"Modo: {result.mode}")
-    print(f"Código: {result.returncode}")
-    print(f"Duración: {result.duration_s:.1f}s")
-    if result.tail:
-        print("--- últimas líneas ---")
-        print(result.tail)
-    return (
-        0
-        if result.returncode in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK)
-        else result.returncode
-    )
-
-
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description="Orquestador de ejecuciones del pipeline para el bot de Telegram."
-    )
-    parser.add_argument("--mode", choices=sorted(MODES), default="ingest", help="Modo de ejecución.")
-    parser.add_argument("--dry-run", action="store_true", help="Solo imprime el comando que se ejecutaría.")
-    args = parser.parse_args()
-    LOGGER.info(
-        "[CONTROL] Inicio de control_orchestrator_01: pid=%s argv=%s.",
-        os.getpid(),
-        sys.argv,
-    )
-
-    return asyncio.run(_run_standalone(args.mode, args.dry_run))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

@@ -3,9 +3,8 @@
 Se ejecuta después de adjuntar el snapshot 5m:
 1. Clic en el campo de texto del composer.
 2. Escritura simulada del prompt.
-3. Captura de paso (sin validar el contenido por OCR).
-4. Enter para enviar.
-5. Confirmación: el composer queda vacío y sin adjunto.
+3. Pulsación de Enter para enviar (sin validar el contenido por OCR).
+4. Confirmación: el composer queda vacío y sin adjunto.
 """
 
 from __future__ import annotations
@@ -18,7 +17,6 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
-import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("prompt")
@@ -70,11 +68,6 @@ def _confirmar_envio() -> int:
                 "Envío confirmado: composer vacío y sin adjunto (intentos=%d).",
                 intentos,
             )
-            alertas.notificar_paso(
-                imagen,
-                "Prompt enviado",
-                "Gemini está procesando la respuesta",
-            )
             return intentos
         ultimo_estado = (
             f"texto_pendiente={texto_pendiente} "
@@ -102,13 +95,8 @@ def escribir_y_enviar(ventana: navegador.Ventana, texto: str) -> ResultadoEnvio:
     entrada.escribir(texto, intervalo=cfg.INTERVALO_TECLADO_PROMPT_S)
 
     # El contenido no se valida por OCR: una lectura parcial puede bloquear un
-    # prompt correctamente escrito. Tras la captura de evidencia se pulsa Enter.
-    LOGGER.info("Prompt escrito; capturando el paso y pulsando Enter.")
-    alertas.notificar_paso(
-        pantalla.capturar_pantalla(),
-        "Prompt escrito",
-        f"Caracteres: {len(texto)} · enviando con Enter",
-    )
+    # prompt correctamente escrito.
+    LOGGER.info("Prompt escrito; pulsando Enter.")
     entrada.tecla("enter")
     intentos = _confirmar_envio()
 

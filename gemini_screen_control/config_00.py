@@ -148,12 +148,6 @@ RESPUESTAS_DIR = PROJECT_ROOT / "hola_deepseek"
 VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
 VARIABLES_TELEGRAM_CHAT = ("TELEGRAM_GEMINI_CHAT_ID", "TELEGRAM_CONTROL_CHAT_ID")
 
-# Capturas de progreso enviadas a Telegram en los hitos del flujo. No se
-# capturan pasos de autenticación para no exponer datos de la cuenta.
-CAPTURAS_PASOS_ACTIVAS = True
-PAUSA_ENTRE_CAPTURAS_S = 0.3
-TIMEOUT_TELEGRAM_PASOS_S = 10.0
-
 # --- Envío del prompt tras adjuntar el snapshot ---
 CLICK_COMPOSER = (900, 905)
 # Zona donde se dibuja el texto escrito (debajo de la tarjeta del adjunto).

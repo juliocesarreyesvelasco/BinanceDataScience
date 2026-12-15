@@ -27,7 +27,6 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
-import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("cuaderno")
@@ -77,7 +76,6 @@ def _abrir_cuaderno():
             LOGGER.info(
                 "Cuaderno TradingBitcoin abierto (intento=%d).", intento
             )
-            alertas.notificar_paso(imagen, "Cuaderno TradingBitcoin abierto")
             return imagen
         LOGGER.warning(
             "El cuaderno no mostró la conversación esperada (intento=%d).",
@@ -97,15 +95,9 @@ def _abrir_conversacion() -> None:
     """
     entrada.clic(*cfg.CLICK_CONVERSACION)
     time.sleep(cfg.ESPERA_CONVERSACION_LISTA_S)
-    imagen = pantalla.capturar_pantalla()
     LOGGER.info(
         "Conversación seleccionada; composer asumido listo tras %.1f s.",
         cfg.ESPERA_CONVERSACION_LISTA_S,
-    )
-    alertas.notificar_paso(
-        imagen,
-        "Conversación abierta",
-        f"Chat seleccionado · espera {cfg.ESPERA_CONVERSACION_LISTA_S:.0f} s",
     )
 
 
@@ -140,7 +132,6 @@ def _abrir_dialogo() -> None:
         imagen = pantalla.capturar_pantalla()
         if _comprobar(imagen, cfg.REGION_TITULO_DIALOGO, ("abrir archivos",)):
             LOGGER.info("Diálogo 'Abrir archivos' visible.")
-            alertas.notificar_paso(imagen, "Selector de archivos abierto")
             return
     raise ErrorCuaderno(
         "No se abrió el diálogo 'Abrir archivos' tras pulsar 'Subir archivos'."
@@ -224,9 +215,6 @@ def _seleccionar_archivo(archivo: str) -> int:
                 f"(fila y={y})."
             )
     LOGGER.info("Archivo seleccionado en el diálogo: %s (fila y=%d).", archivo, y)
-    alertas.notificar_paso(
-        imagen, "Snapshot seleccionado", f"Archivo: {archivo}"
-    )
     return y
 
 
@@ -271,11 +259,6 @@ def _verificar_adjunto(archivo: str) -> int:
         if objetivo and objetivo in texto:
             LOGGER.info(
                 "Adjunto verificado: %s (intentos=%d).", archivo, intentos
-            )
-            alertas.notificar_paso(
-                imagen,
-                "Snapshot adjunto verificado",
-                f"Archivo: {archivo}",
             )
             return intentos
         ultimo_estado = f"OCR tarjeta={[l.texto for l in lineas]}"

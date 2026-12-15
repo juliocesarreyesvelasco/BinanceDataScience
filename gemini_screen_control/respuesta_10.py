@@ -24,7 +24,6 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
-import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("respuesta")
@@ -275,11 +274,6 @@ def esperar_respuesta(ventana: navegador.Ventana) -> str:
                 LOGGER.info(
                     "Respuesta terminada tras %.1f s.",
                     time.perf_counter() - inicio,
-                )
-                alertas.notificar_paso(
-                    imagen,
-                    "Respuesta terminada",
-                    f"Espera: {time.perf_counter() - inicio:.0f}s",
                 )
                 break
         else:

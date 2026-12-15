@@ -78,10 +78,6 @@ async def cmd_estado(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None
 
 
 async def _start_job(update: Update, context: ContextTypes.DEFAULT_TYPE, mode: str) -> None:
-    if JOB.is_busy():
-        await update.effective_message.reply_text("Ya hay una ejecución en curso.")
-        return
-
     start = await JOB.try_start(mode)
     if not start.started:
         await update.effective_message.reply_text(f"⚠️ {start.reason}")

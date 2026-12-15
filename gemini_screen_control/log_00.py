@@ -1,6 +1,6 @@
 """log_00.py: Logger propio del control de pantalla de Gemini.
 
-Escribe detalle de ventana, capturas, métricas de panel, clics y esperas en
+Escribe detalle de ventana, métricas de panel, clics y esperas en
 `logs/gemini.log`. Es independiente de los loggers del pipeline y de Telegram.
 """
 
@@ -23,8 +23,8 @@ def configurar_logging_gemini(
     """Configura el logger raíz de Gemini.
 
     El archivo `logs/gemini.log` recibe DEBUG por defecto para conservar el
-    detalle de capturas, clics y sondeos. `consola=True` duplica esos mensajes
-    en stderr, útil para depuración manual.
+    detalle de OCR, clics y sondeos. `consola=True` duplica esos mensajes en
+    stderr, útil para depuración manual.
     """
     LOG_DIR.mkdir(exist_ok=True)
     logger = logging.getLogger(BASE_LOGGER)

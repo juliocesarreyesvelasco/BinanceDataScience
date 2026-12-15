@@ -74,10 +74,11 @@ python3 -c 'import venv' >/dev/null 2>&1 || {
     exit 1
 }
 
+VENV_NUEVO=0
 if [[ ! -d "$VENV_DIR" ]]; then
     echo "[INFO] Creando venv del bot en $VENV_DIR"
     python3 -m venv "$VENV_DIR"
-    "$VENV_DIR/bin/python" -m pip install --upgrade pip
+    VENV_NUEVO=1
 fi
 
 CURRENT_HASH="$(md5sum "$REQ_FILE" | awk '{print $1}')"
@@ -85,7 +86,7 @@ PREV_HASH=""
 if [[ -f "$HASH_FILE" ]]; then
     PREV_HASH="$(cat "$HASH_FILE")"
 fi
-if [[ "$CURRENT_HASH" != "$PREV_HASH" ]]; then
+if (( VENV_NUEVO )) || [[ "$CURRENT_HASH" != "$PREV_HASH" ]]; then
     echo "[INFO] Instalando dependencias del bot..."
     "$VENV_DIR/bin/python" -m pip install --upgrade pip
     "$VENV_DIR/bin/python" -m pip install -r "$REQ_FILE"
