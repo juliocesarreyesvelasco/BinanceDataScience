@@ -30,6 +30,7 @@ SOLAPE_PERIODOS_SENTIMIENTO = 2
 UMBRAL_REPARACION_COMPLETA = 24
 PAUSA_ENTRE_LOTES = 0.25
 PAUSA_SEGUNDOS = 1
+ESPERA_REINTENTO_VACIO = 60
 ANOS_HISTORIA = 3
 # La historia ya consolidada no se recalcula: cada corrida reconstruye solo la
 # cola reciente (klines + sentimiento + derivadas) y conserva el resto tal cual.
@@ -40,13 +41,45 @@ DIAS_RECONSTRUCCION_COLA = 5
 INICIO_HISTORICO = {"12h": "2023-05-20T12:00:00+00:00"}
 
 
+def _descargar_con_reintento(descripcion: str, descarga, logger) -> list:
+    """Reintenta una vez tras 60 s si la respuesta válida llega vacía.
+
+    Un error técnico de API/red se propaga y aborta la corrida. Si ambos
+    intentos responden sin datos, se registra WARNING y se devuelve vacío
+    para que el pipeline continúe con el resto del trabajo.
+    """
+    datos = descarga()
+    if datos:
+        return datos
+
+    logger.warning(
+        "%s: respuesta vacía; reintento en %d s.",
+        descripcion,
+        ESPERA_REINTENTO_VACIO,
+    )
+    time.sleep(ESPERA_REINTENTO_VACIO)
+    datos = descarga()
+    if not datos:
+        logger.warning("%s: sigue vacío tras el reintento; se continúa.", descripcion)
+    return datos
+
+
 def _obtener_klines_rango(client, symbol: str, tf: str, start_ms: int, end_ms: int, logger) -> list:
     todos = []
     paso = DIAS_LOTE_KLINES.get(tf, 30) * 86400000
     cursor = int(start_ms)
     while cursor < end_ms:
         fin = min(cursor + paso, int(end_ms))
-        todos.extend(fetcher.obtener_klines_api(client, symbol, tf, cursor, fin, logger))
+        descripcion = f"klines {symbol.upper()} {tf} {cursor}-{fin}"
+        todos.extend(
+            _descargar_con_reintento(
+                descripcion,
+                lambda cursor=cursor, fin=fin: fetcher.obtener_klines_api(
+                    client, symbol, tf, cursor, fin, logger
+                ),
+                logger,
+            )
+        )
         cursor = fin
         if cursor < int(end_ms):
             time.sleep(PAUSA_SEGUNDOS)
@@ -59,7 +92,16 @@ def _obtener_funding_rango(client, symbol: str, start_ms: int, end_ms: int, logg
     cursor = int(start_ms)
     while cursor < end_ms:
         fin = min(cursor + paso, int(end_ms))
-        todos.extend(fetcher.obtener_funding_rates(client, symbol, cursor, fin, logger))
+        descripcion = f"funding {symbol.upper()} {cursor}-{fin}"
+        todos.extend(
+            _descargar_con_reintento(
+                descripcion,
+                lambda cursor=cursor, fin=fin: fetcher.obtener_funding_rates(
+                    client, symbol, cursor, fin, logger
+                ),
+                logger,
+            )
+        )
         cursor = fin
         if cursor < int(end_ms):
             time.sleep(PAUSA_SEGUNDOS)
@@ -207,10 +249,11 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
     )
     logger.debug(
         "[ETL] Parámetros: pausa_lotes_s=%.2f pausa_segundos_s=%.2f "
-        "dias_reconstruccion_cola=%d retencion_sentimiento_dias=%d "
-        "umbral_reparacion_completa=%d.",
+        "reintento_vacio_s=%d dias_reconstruccion_cola=%d "
+        "retencion_sentimiento_dias=%d umbral_reparacion_completa=%d.",
         PAUSA_ENTRE_LOTES,
         PAUSA_SEGUNDOS,
+        ESPERA_REINTENTO_VACIO,
         DIAS_RECONSTRUCCION_COLA,
         RETENCION_DIAS_SENTIMIENTO,
         UMBRAL_REPARACION_COMPLETA,
@@ -424,7 +467,10 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
                 del df_fund_old, df_fund
                 gc.collect()
 
-        if exportar:
+        # Si todos los símbolos se omitieron (p. ej. archivos abiertos en
+        # LibreOffice), no se generan snapshots a partir de datos no
+        # actualizados ni se registra una exportación engañosa.
+        if exportar and simbolos_procesados:
             progress_banner.update("Exportando snapshots compactos...", increment=0)
             try:
                 inicio_export = time.perf_counter()
@@ -456,6 +502,11 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
         # Sin red no se reintenta: se aborta la corrida con un mensaje legible
         # en lugar del traceback de urllib3/requests.
         logger.exception("[ETL] Sin conectividad con Binance; se aborta la corrida: %s", e)
+        return False
+    except fetcher.ErrorDescarga as e:
+        # Fallo técnico conocido de una descarga; el mensaje ya incluye el
+        # endpoint/rango y la causa original, no hace falta traceback.
+        logger.error("[ETL] Descarga de Binance fallida: %s. Se aborta la corrida.", e)
         return False
     except Exception:
         logger.exception("[ETL] Error inesperado en el sub-orquestador de ingesta.")

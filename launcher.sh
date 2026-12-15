@@ -11,22 +11,33 @@ ORQUESTADOR_LOG="$BOT_DIR/logs/orquestador.log"
 # Horas locales en las que el timer puede ingerir alts (el resto: solo BTC).
 HORAS_ALTS="10 18"
 
+# Modo no interactivo: fuerza solo descarga y omite la cuenta regresiva.
+SIN_GUI=0
+if [ "${1:-}" = "--sin-gui" ]; then
+    SIN_GUI=1
+elif [ $# -gt 0 ]; then
+    echo "Uso: $0 [--sin-gui]" >&2
+    exit 2
+fi
+
 mkdir -p "$BOT_DIR/logs"
 exec >> "$ORQUESTADOR_LOG" 2>&1
 
 # Lock compartido con el bot de Telegram: una sola ejecución del pipeline.
+# Debe coincidir con PROJECT_ROOT / "logs" / "pipeline.lock" en
+# telegram_control/control_orchestrator_01.py.
 LOCK_FILE="$BOT_DIR/logs/pipeline.lock"
-if command -v flock >/dev/null 2>&1; then
-    if exec 9>>"$LOCK_FILE"; then
-        if ! flock -n 9; then
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SKIP] Ya hay una ejecución del pipeline en curso."
-            exit 0
-        fi
-    else
-        echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] No se pudo abrir el lock; se ejecuta sin lock."
-    fi
-else
-    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [WARN] flock no disponible; sin lock de concurrencia."
+if ! command -v flock >/dev/null 2>&1; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] Falta flock; no se ejecuta sin exclusión mutua."
+    exit 1
+fi
+if ! exec 9>>"$LOCK_FILE"; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [ERROR] No se pudo abrir $LOCK_FILE; no se ejecuta sin lock."
+    exit 1
+fi
+if ! flock -n 9; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] [SKIP] Ya hay una ejecución del pipeline en curso."
+    exit 0
 fi
 
 echo "================================================="
@@ -69,7 +80,8 @@ if [ -f "$REQ_FILE" ]; then
 fi
 
 # 3. INTERFAZ GRÁFICA: cuenta regresiva con 3 opciones
-#    0 = solo descarga, 2 = descarga + Gemini, 1 = cancelar (timeout = 2).
+#    0 = solo descarga, 2 = descarga + Gemini, 1 = cancelar (timeout = 2),
+#    3 = error gráfico (fallback a solo descarga).
 pantalla_bloqueada() {
     command -v loginctl >/dev/null 2>&1 || return 1
     for sesion in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
@@ -82,7 +94,10 @@ pantalla_bloqueada() {
 echo "[GUI] Evaluando disponibilidad de pantalla para cuenta regresiva..."
 GEMINI_FLAGS=""
 FORZAR_BTC_GEMINI=0
-if pantalla_bloqueada; then
+if [ "$SIN_GUI" -eq 1 ]; then
+    echo "[GUI] Modo --sin-gui: solo descarga, sin cuenta regresiva."
+    GEMINI_FLAGS="--sin-gemini"
+elif pantalla_bloqueada; then
     echo "[GUI] Pantalla bloqueada: se omite Gemini y solo se ejecuta la descarga."
     GEMINI_FLAGS="--sin-gemini"
 elif [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
@@ -102,6 +117,10 @@ elif [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
         1)
             echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
             exit 0
+            ;;
+        3)
+            echo "[WARN] Falló la cuenta regresiva gráfica; se ejecuta solo la descarga."
+            GEMINI_FLAGS="--sin-gemini"
             ;;
         *)
             echo "[WARN] Código de salida inesperado de la GUI ($GUI_CODE). Se ejecuta solo la descarga."

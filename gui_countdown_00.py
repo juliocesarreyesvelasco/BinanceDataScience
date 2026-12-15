@@ -20,6 +20,7 @@ from pathlib import Path
 CODIGO_SOLO_DESCARGA = 0      # Botón "Solo descarga".
 CODIGO_CANCELAR = 1           # Botón "Cancelar" o cierre de ventana.
 CODIGO_DESCARGA_GEMINI = 2    # Botón "Descarga + Gemini" o timeout.
+CODIGO_ERROR_GRAFICO = 3      # Fallo de Tkinter: el launcher usa solo descarga.
 SEGUNDOS_CUENTA = 10
 
 
@@ -152,12 +153,13 @@ class CuentaRegresivaApp:
         self.actualizar_reloj()
 
     def actualizar_reloj(self):
-        self.tiempo_restante -= 1
+        # Primero muestra el valor actual; al llegar a 0 dispara el timeout.
+        self.lbl_reloj.config(text=str(self.tiempo_restante))
         if self.tiempo_restante <= 0:
             self.tiempo_agotado()
-        else:
-            self.lbl_reloj.config(text=str(self.tiempo_restante))
-            self.root.after(1000, self.actualizar_reloj)
+            return
+        self.tiempo_restante -= 1
+        self.root.after(1000, self.actualizar_reloj)
 
     def _cerrar(self, codigo: int):
         """Guarda la acción elegida y cierra la ventana."""
@@ -186,6 +188,8 @@ if __name__ == "__main__":
         app = CuentaRegresivaApp()
         app.root.mainloop()
     except Exception as e:
+        # Un fallo de la propia GUI no debe lanzar el flujo que mueve mouse y
+        # teclado. El launcher interpreta este código como solo descarga.
         print(f"[GUI_COUNTDOWN] Error gráfico: {e}")
-        sys.exit(CODIGO_DESCARGA_GEMINI)
+        sys.exit(CODIGO_ERROR_GRAFICO)
     sys.exit(app.codigo_salida)

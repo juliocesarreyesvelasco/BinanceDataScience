@@ -3,6 +3,10 @@ import time
 import requests
 
 
+class ErrorDescarga(RuntimeError):
+    """Fallo técnico de una descarga, distinto de una respuesta vacía válida."""
+
+
 def obtener_klines_api(client, symbol: str, tf: str, start_ms: int, end_ms: int, logger) -> list:
     try:
         klines = client.futures_historical_klines(
@@ -25,8 +29,7 @@ def obtener_klines_api(client, symbol: str, tf: str, start_ms: int, end_ms: int,
             "taker_buy_quote_asset_volume": k[10],
         } for k in klines]
     except Exception as e:
-        logger.error(f"[api_rest_klines_{tf}] Error: {e}")
-        return []
+        raise ErrorDescarga(f"klines {symbol.upper()} {tf} {start_ms}-{end_ms}: {e}") from e
 
 
 def obtener_funding_rates(client, symbol: str, start_ms: int, end_ms: int, logger) -> list:
@@ -36,8 +39,9 @@ def obtener_funding_rates(client, symbol: str, start_ms: int, end_ms: int, logge
         )
         return data or []
     except Exception as e:
-        logger.error(f"[api_rest_funding] Error: {e}")
-        return []
+        raise ErrorDescarga(
+            f"funding {symbol.upper()} {start_ms}-{end_ms}: {e}"
+        ) from e
 
 
 def _get_sentimiento_con_reintentos(

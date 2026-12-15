@@ -43,7 +43,12 @@ EXIT_DESCARGA_OK = 0
 EXIT_GEMINI_OK = 20
 EXIT_GEMINI_OMITIDO = 21
 EXIT_TIMEOUT_GEMINI = 124
-EXIT_SIN_GEMINI = 125
+EXIT_GEMINI_NO_DISPONIBLE = 125
+
+
+def _python_pipeline() -> Path:
+    """Intérprete del pipeline, con fallback al Python actual."""
+    return GEMINI_PYTHON if GEMINI_PYTHON.exists() else Path(sys.executable)
 
 
 def _pantalla_bloqueada() -> bool:
@@ -82,39 +87,8 @@ def _pantalla_bloqueada() -> bool:
     return False
 
 
-def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
-    """Último snapshot 5m generado durante esta corrida."""
-    if not SNAPSHOT_DIR_BTC.is_dir():
-        logger.warning(
-            "[MAIN] No existe el directorio de snapshots de BTC: %s", SNAPSHOT_DIR_BTC
-        )
-        return None
-    try:
-        candidatos = [
-            ruta
-            for ruta in SNAPSHOT_DIR_BTC.glob(PATRON_SNAPSHOT_5M)
-            if ruta.is_file()
-        ]
-    except OSError as exc:
-        logger.error("[MAIN] No se pudo listar %s: %s", SNAPSHOT_DIR_BTC, exc)
-        return None
-    if not candidatos:
-        return None
-    reciente = max(candidatos, key=lambda ruta: ruta.stat().st_mtime)
-    if reciente.stat().st_mtime >= desde:
-        logger.info(
-            "[MAIN] Snapshot de esta corrida detectado: %s.", reciente.name
-        )
-        return reciente
-    logger.info(
-        "[MAIN] El snapshot más reciente (%s) no se actualizó en esta corrida.",
-        reciente.name,
-    )
-    return None
-
-
-def _snapshot_5m_disponible(logger) -> Path | None:
-    """Último snapshot 5m disponible, aunque sea de una corrida anterior."""
+def _ultimo_snapshot_5m(logger) -> Path | None:
+    """Devuelve el snapshot 5m más reciente, o None si no hay disponible."""
     if not SNAPSHOT_DIR_BTC.is_dir():
         return None
     try:
@@ -131,15 +105,41 @@ def _snapshot_5m_disponible(logger) -> Path | None:
     return max(candidatos, key=lambda ruta: ruta.stat().st_mtime)
 
 
+def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
+    """Último snapshot 5m generado durante esta corrida."""
+    if not SNAPSHOT_DIR_BTC.is_dir():
+        logger.warning(
+            "[MAIN] No existe el directorio de snapshots de BTC: %s", SNAPSHOT_DIR_BTC
+        )
+        return None
+    reciente = _ultimo_snapshot_5m(logger)
+    if reciente is None:
+        return None
+    if reciente.stat().st_mtime >= desde:
+        logger.info(
+            "[MAIN] Snapshot de esta corrida detectado: %s.", reciente.name
+        )
+        return reciente
+    logger.info(
+        "[MAIN] El snapshot más reciente (%s) no se actualizó en esta corrida.",
+        reciente.name,
+    )
+    return None
+
+
+def _snapshot_5m_disponible(logger) -> Path | None:
+    """Último snapshot 5m disponible, aunque sea de una corrida anterior."""
+    return _ultimo_snapshot_5m(logger)
+
+
 def _cerrar_chrome(logger) -> None:
     """Cierra la ventana de Gemini desde el proceso auxiliar cierre_11.py."""
     if not GEMINI_CIERRE.exists():
         logger.warning("[MAIN] No existe %s; Chrome no se cierra.", GEMINI_CIERRE)
         return
-    python = GEMINI_PYTHON if GEMINI_PYTHON.exists() else Path(sys.executable)
     try:
         resultado = subprocess.run(
-            [str(python), str(GEMINI_CIERRE)],
+            [str(_python_pipeline()), str(GEMINI_CIERRE)],
             cwd=str(BASE_DIR),
             capture_output=True,
             text=True,
@@ -163,10 +163,9 @@ def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
     """Lanza el flujo de Gemini y devuelve su código de salida."""
     if not GEMINI_SCRIPT.exists():
         logger.error("[MAIN] No existe el flujo de Gemini: %s", GEMINI_SCRIPT)
-        return EXIT_SIN_GEMINI
+        return EXIT_GEMINI_NO_DISPONIBLE
 
-    python = GEMINI_PYTHON if GEMINI_PYTHON.exists() else Path(sys.executable)
-    comando = [str(python), str(GEMINI_SCRIPT)]
+    comando = [str(_python_pipeline()), str(GEMINI_SCRIPT)]
     logger.info(
         "[MAIN] Etapa Gemini: snapshot=%s timeout_s=%.0f comando=%s",
         snapshot.name,
@@ -206,6 +205,85 @@ def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
         "[MAIN] Etapa Gemini completada: duracion_s=%.2f.", duracion
     )
     return 0
+
+
+def _ejecutar_etapa_gemini(args, logger, inicio_wall: float, inicio_pipeline: float) -> int:
+    """Decide y ejecuta la etapa Gemini tras una ingesta exitosa.
+
+    Devuelve los códigos de salida del orquestador: 0 (sin Gemini), 20
+    (Gemini completado), 21 (Gemini omitido) o el código de fallo de Gemini.
+    """
+    if not args.gemini:
+        logger.info("[MAIN] Etapa Gemini omitida por --sin-gemini.")
+        return EXIT_DESCARGA_OK
+    if not args.exportar:
+        logger.warning(
+            "[MAIN] Etapa Gemini omitida: --sin-export no genera snapshots nuevos."
+        )
+        return EXIT_GEMINI_OMITIDO
+
+    simbolos = {simbolo.upper() for simbolo in (args.symbols or [SIMBOLO_SNAPSHOT])}
+    if SIMBOLO_SNAPSHOT not in simbolos:
+        logger.warning(
+            "[MAIN] Etapa Gemini omitida: esta corrida no incluye %s (%s).",
+            SIMBOLO_SNAPSHOT,
+            ", ".join(sorted(simbolos)),
+        )
+        return EXIT_GEMINI_OMITIDO
+    if _pantalla_bloqueada():
+        logger.warning(
+            "[MAIN] Pantalla bloqueada: la descarga terminó, pero no se "
+            "lanzará Gemini."
+        )
+        return EXIT_GEMINI_OMITIDO
+
+    if args.forzar_gemini:
+        snapshot = _snapshot_5m_disponible(logger)
+        if snapshot is not None:
+            logger.info(
+                "[MAIN] --forzar-gemini: se usa el snapshot disponible %s "
+                "aunque no sea nuevo.",
+                snapshot.name,
+            )
+    else:
+        snapshot = _snapshot_5m_fresco(inicio_wall, logger)
+
+    if snapshot is None:
+        logger.warning(
+            "[MAIN] Etapa Gemini omitida: no hay snapshot 5m de BTC "
+            "disponible en %s (patrón %s).",
+            SNAPSHOT_DIR_BTC,
+            PATRON_SNAPSHOT_5M,
+        )
+        return EXIT_GEMINI_OMITIDO
+
+    codigo_gemini = _ejecutar_gemini(logger, snapshot, args.timeout_gemini)
+    if codigo_gemini != 0:
+        logger.error(
+            "[MAIN] Pipeline abortado por fallo de la etapa Gemini: "
+            "código_salida=%s duracion_s=%.2f.",
+            codigo_gemini,
+            time.perf_counter() - inicio_pipeline,
+        )
+        return codigo_gemini
+    return EXIT_GEMINI_OK
+
+
+def _registrar_fin(logger, codigo_salida: int, inicio_pipeline: float) -> None:
+    if codigo_salida == EXIT_GEMINI_OK:
+        mensaje_fin = "=== FIN DE PIPELINE: descarga + Gemini completados ==="
+    elif codigo_salida == EXIT_GEMINI_OMITIDO:
+        mensaje_fin = (
+            "=== FIN DE PIPELINE: descarga completada; Gemini no se ejecutó ==="
+        )
+    else:
+        mensaje_fin = "=== FIN DE PIPELINE: descarga completada (sin Gemini) ==="
+    logger.info(
+        "%s duracion_s=%.2f código_salida=%d.",
+        mensaje_fin,
+        time.perf_counter() - inicio_pipeline,
+        codigo_salida,
+    )
 
 
 def main():
@@ -293,75 +371,12 @@ def main():
         )
         sys.exit(1)
 
-    simbolos = {simbolo.upper() for simbolo in (args.symbols or [SIMBOLO_SNAPSHOT])}
-    codigo_salida = EXIT_DESCARGA_OK
-    if not args.gemini:
-        logger.info("[MAIN] Etapa Gemini omitida por --sin-gemini.")
-    elif not args.exportar:
-        logger.warning(
-            "[MAIN] Etapa Gemini omitida: --sin-export no genera snapshots nuevos."
-        )
-        codigo_salida = EXIT_GEMINI_OMITIDO
-    elif SIMBOLO_SNAPSHOT not in simbolos:
-        logger.warning(
-            "[MAIN] Etapa Gemini omitida: esta corrida no incluye %s (%s).",
-            SIMBOLO_SNAPSHOT,
-            ", ".join(sorted(simbolos)),
-        )
-        codigo_salida = EXIT_GEMINI_OMITIDO
-    elif _pantalla_bloqueada():
-        logger.warning(
-            "[MAIN] Pantalla bloqueada: la descarga terminó, pero no se "
-            "lanzará Gemini."
-        )
-        codigo_salida = EXIT_GEMINI_OMITIDO
-    else:
-        if args.forzar_gemini:
-            snapshot = _snapshot_5m_disponible(logger)
-            if snapshot is not None:
-                logger.info(
-                    "[MAIN] --forzar-gemini: se usa el snapshot disponible %s "
-                    "aunque no sea nuevo.",
-                    snapshot.name,
-                )
-        else:
-            snapshot = _snapshot_5m_fresco(inicio_wall, logger)
-        if snapshot is None:
-            logger.warning(
-                "[MAIN] Etapa Gemini omitida: no hay snapshot 5m de BTC "
-                "disponible en %s (patrón %s).",
-                SNAPSHOT_DIR_BTC,
-                PATRON_SNAPSHOT_5M,
-            )
-            codigo_salida = EXIT_GEMINI_OMITIDO
-        else:
-            codigo_gemini = _ejecutar_gemini(
-                logger, snapshot, args.timeout_gemini
-            )
-            if codigo_gemini != 0:
-                logger.error(
-                    "[MAIN] Pipeline abortado por fallo de la etapa Gemini: "
-                    "código_salida=%s duracion_s=%.2f.",
-                    codigo_gemini,
-                    time.perf_counter() - inicio,
-                )
-                sys.exit(codigo_gemini)
-            codigo_salida = EXIT_GEMINI_OK
+    codigo_salida = _ejecutar_etapa_gemini(args, logger, inicio_wall, inicio)
+    # Un fallo de Gemini ya fue registrado; no se emite el cierre de éxito.
+    if codigo_salida not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK, EXIT_GEMINI_OMITIDO):
+        raise SystemExit(codigo_salida)
 
-    if codigo_salida == EXIT_GEMINI_OK:
-        mensaje_fin = "=== FIN DE PIPELINE: descarga + Gemini completados ==="
-    elif codigo_salida == EXIT_GEMINI_OMITIDO:
-        mensaje_fin = (
-            "=== FIN DE PIPELINE: descarga completada; Gemini no se ejecutó ==="
-        )
-    else:
-        mensaje_fin = "=== FIN DE PIPELINE: descarga completada (sin Gemini) ==="
-    logger.info(
-        "%s duracion_s=%.2f código_salida=%d.",
-        mensaje_fin,
-        time.perf_counter() - inicio,
-        codigo_salida,
-    )
+    _registrar_fin(logger, codigo_salida, inicio)
     raise SystemExit(codigo_salida)
 
 
