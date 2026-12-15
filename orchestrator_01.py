@@ -21,6 +21,7 @@ import os
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
@@ -36,6 +37,8 @@ GEMINI_PYTHON = BASE_DIR / "venv" / "bin" / "python"
 SNAPSHOT_DIR_BTC = BASE_DIR / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
 SIMBOLO_SNAPSHOT = "BTCUSDT"
+# El timer procesa todos los pares únicamente en estas horas locales.
+HORAS_ALTS = frozenset({10, 18})
 # 9 min de espera interna de la respuesta + margen de adjunto/copia/Telegram.
 ESPERA_GEMINI_S = 660.0
 TIMEOUT_CIERRE_S = 60.0
@@ -49,6 +52,24 @@ EXIT_GEMINI_NO_DISPONIBLE = 125
 def _python_pipeline() -> Path:
     """Intérprete del pipeline, con fallback al Python actual."""
     return GEMINI_PYTHON if GEMINI_PYTHON.exists() else Path(sys.executable)
+
+
+def _resolver_simbolos(args, hora: int | None = None) -> list[str] | None:
+    """Resuelve el alcance de la descarga, independiente de Gemini.
+
+    - `--symbols` explícito: se respeta siempre (Telegram, pruebas, manual).
+    - Timer (`--timer`) a las 10 u 18: `None`, que el ETL interpreta como
+      todos sus pares.
+    - Resto de ejecuciones: solo BTC.
+
+    `hora` permite probar la cadencia sin depender del reloj del sistema.
+    """
+    if args.symbols is not None:
+        return args.symbols
+    hora_actual = datetime.now().hour if hora is None else hora
+    if args.timer and hora_actual in HORAS_ALTS:
+        return None
+    return [SIMBOLO_SNAPSHOT]
 
 
 def _pantalla_bloqueada() -> bool:
@@ -127,11 +148,6 @@ def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
     return None
 
 
-def _snapshot_5m_disponible(logger) -> Path | None:
-    """Último snapshot 5m disponible, aunque sea de una corrida anterior."""
-    return _ultimo_snapshot_5m(logger)
-
-
 def _cerrar_chrome(logger) -> None:
     """Cierra la ventana de Gemini desde el proceso auxiliar cierre_11.py."""
     if not GEMINI_CIERRE.exists():
@@ -207,7 +223,13 @@ def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
     return 0
 
 
-def _ejecutar_etapa_gemini(args, logger, inicio_wall: float, inicio_pipeline: float) -> int:
+def _ejecutar_etapa_gemini(
+    args,
+    logger,
+    inicio_wall: float,
+    inicio_pipeline: float,
+    simbolos: list[str] | None,
+) -> int:
     """Decide y ejecuta la etapa Gemini tras una ingesta exitosa.
 
     Devuelve los códigos de salida del orquestador: 0 (sin Gemini), 20
@@ -222,8 +244,11 @@ def _ejecutar_etapa_gemini(args, logger, inicio_wall: float, inicio_pipeline: fl
         )
         return EXIT_GEMINI_OMITIDO
 
-    simbolos = {simbolo.upper() for simbolo in (args.symbols or [SIMBOLO_SNAPSHOT])}
-    if SIMBOLO_SNAPSHOT not in simbolos:
+    # `None` significa "todos los pares" y por tanto incluye BTC. Si hay una
+    # lista explícita, debe contener BTC para que Gemini tenga snapshot.
+    if simbolos is not None and SIMBOLO_SNAPSHOT not in {
+        simbolo.upper() for simbolo in simbolos
+    }:
         logger.warning(
             "[MAIN] Etapa Gemini omitida: esta corrida no incluye %s (%s).",
             SIMBOLO_SNAPSHOT,
@@ -238,7 +263,7 @@ def _ejecutar_etapa_gemini(args, logger, inicio_wall: float, inicio_pipeline: fl
         return EXIT_GEMINI_OMITIDO
 
     if args.forzar_gemini:
-        snapshot = _snapshot_5m_disponible(logger)
+        snapshot = _ultimo_snapshot_5m(logger)
         if snapshot is not None:
             logger.info(
                 "[MAIN] --forzar-gemini: se usa el snapshot disponible %s "
@@ -325,12 +350,21 @@ def main():
             "se haya actualizado en esta corrida"
         ),
     )
+    parser.add_argument(
+        "--timer",
+        action="store_true",
+        help=(
+            "Marca una ejecución del timer: a las 10:00 y 18:00 se descargan "
+            "todos los pares; fuera de esas horas, solo BTC."
+        ),
+    )
     args = parser.parse_args()
 
     logger = logger_orquestador()
     etl_logger = logger_ingesta()
     inicio = time.perf_counter()
     inicio_wall = time.time()
+    simbolos = _resolver_simbolos(args)
 
     logger.info("=== INICIO DE PIPELINE ===")
     logger.info(
@@ -340,7 +374,7 @@ def main():
         os.getpid(),
         Path.cwd(),
         sys.argv,
-        args.symbols or "todos",
+        simbolos if simbolos is not None else "todos los pares",
         args.data_dir or "outputs/data (por defecto)",
         args.exportar,
         args.gemini,
@@ -349,12 +383,17 @@ def main():
         sys.executable,
     )
     logger.info(
+        "[MAIN] Alcance resuelto: timer=%s symbols=%s.",
+        args.timer,
+        simbolos if simbolos is not None else "todos los pares",
+    )
+    logger.info(
         "[MAIN] Delegando en sub-orquestador ETL: ingestion_orchestrator_01.ejecutar_pipeline."
     )
 
     try:
         exito_ingesta = etl_pipeline.ejecutar_pipeline(
-            symbols=args.symbols,
+            symbols=simbolos,
             data_dir=args.data_dir,
             exportar=args.exportar,
             logger=etl_logger,
@@ -371,7 +410,9 @@ def main():
         )
         sys.exit(1)
 
-    codigo_salida = _ejecutar_etapa_gemini(args, logger, inicio_wall, inicio)
+    codigo_salida = _ejecutar_etapa_gemini(
+        args, logger, inicio_wall, inicio, simbolos
+    )
     # Un fallo de Gemini ya fue registrado; no se emite el cierre de éxito.
     if codigo_salida not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK, EXIT_GEMINI_OMITIDO):
         raise SystemExit(codigo_salida)

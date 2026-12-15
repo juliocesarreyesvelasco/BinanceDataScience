@@ -6,10 +6,12 @@ After=network-online.target
 Type=oneshot
 User=julioc
 WorkingDirectory=/home/julioc/Documentos/BinanceDataScience
-ExecStart=/home/julioc/Documentos/BinanceDataScience/launcher.sh
+ExecStart=/home/julioc/Documentos/BinanceDataScience/launcher.sh --timer
 
 # Asegurar que el entorno sea correcto
 Environment="PATH=/home/julioc/Documentos/BinanceDataScience/venv/bin:/usr/local/bin:/usr/bin:/bin"
+Environment="DISPLAY=:0"
+Environment="XAUTHORITY=/home/julioc/.Xauthority"
 
 StandardOutput=journal
 StandardError=journal

@@ -82,7 +82,7 @@ def _esperar_campo_password(ventana: navegador.Ventana) -> None:
         titulo = navegador.titulo_ventana(ventana)
         _, campo_visible = _capturar_estado()
         if campo_visible:
-            LOGGER.info(
+            LOGGER.debug(
                 "Pantalla de contraseña detectada tras %d sondeo(s) (título=%r).",
                 sondeos,
                 titulo,
@@ -116,14 +116,14 @@ def asegurar_sesion_iniciada(ventana: navegador.Ventana) -> ResultadoSesion:
     login_visible, _ = _capturar_estado()
 
     if not login_visible:
-        LOGGER.info(
+        LOGGER.debug(
             "Sesión de Google ya iniciada: el botón 'Iniciar sesión' no está "
             "visible (duracion_s=%.2f).",
             time.perf_counter() - inicio,
         )
         return ResultadoSesion(True, 0, len(password), tuple(pasos))
 
-    LOGGER.info("Sesión cerrada detectada: botón 'Iniciar sesión' visible.")
+    LOGGER.debug("Sesión cerrada detectada: botón 'Iniciar sesión' visible.")
     if not password:
         LOGGER.error(
             "%s no está definida en .env; no se inicia sesión.", cfg.VARIABLE_PASSWORD
@@ -135,17 +135,17 @@ def asegurar_sesion_iniciada(ventana: navegador.Ventana) -> ResultadoSesion:
 
     navegador.activar_ventana(ventana)
     x, y = cfg.CLICK_LOGIN
-    LOGGER.info("Clic en 'Iniciar sesión' (%d, %d).", x, y)
+    LOGGER.debug("Clic en 'Iniciar sesión' (%d, %d).", x, y)
     entrada.clic(x, y)
     pasos.append("clic_iniciar_sesion")
     clics = 1
 
     titulo = _esperar_selector_cuenta(ventana)
-    LOGGER.info("Selector de cuentas listo (título=%r).", titulo)
+    LOGGER.debug("Selector de cuentas listo (título=%r).", titulo)
     time.sleep(cfg.ESPERA_TRANSICION_S)
 
     x, y = cfg.CLICK_CUENTA
-    LOGGER.info("Clic en la cuenta disponible (%d, %d).", x, y)
+    LOGGER.debug("Clic en la cuenta disponible (%d, %d).", x, y)
     entrada.clic(x, y)
     pasos.append("clic_cuenta")
     clics += 1
@@ -154,7 +154,7 @@ def asegurar_sesion_iniciada(ventana: navegador.Ventana) -> ResultadoSesion:
     time.sleep(cfg.ESPERA_TRANSICION_S)
 
     x, y = cfg.CLICK_CAMPO_PASSWORD
-    LOGGER.info("Clic en el campo de contraseña (%d, %d).", x, y)
+    LOGGER.debug("Clic en el campo de contraseña (%d, %d).", x, y)
     entrada.clic(x, y)
     pasos.append("clic_campo_password")
     clics += 1
@@ -163,23 +163,23 @@ def asegurar_sesion_iniciada(ventana: navegador.Ventana) -> ResultadoSesion:
     entrada.hotkey("ctrl", "a")
     entrada.escribir(password)
     pasos.append("escribir_password")
-    LOGGER.info(
+    LOGGER.debug(
         "Contraseña escrita desde %s (caracteres=%d).",
         cfg.VARIABLE_PASSWORD,
         len(password),
     )
 
     x, y = cfg.CLICK_SIGUIENTE
-    LOGGER.info("Clic en 'Siguiente' (%d, %d).", x, y)
+    LOGGER.debug("Clic en 'Siguiente' (%d, %d).", x, y)
     entrada.clic(x, y)
     pasos.append("clic_siguiente")
     clics += 1
 
-    LOGGER.info("Esperando la página de Gemini con la sesión iniciada...")
+    LOGGER.debug("Esperando la página de Gemini con la sesión iniciada...")
     navegador.esperar_pagina_gemini(ventana)
     _esperar_sesion_confirmada(ventana)
 
-    LOGGER.info(
+    LOGGER.debug(
         "Sesión iniciada y confirmada: clics=%d caracteres_password=%d "
         "duracion_s=%.2f.",
         clics,

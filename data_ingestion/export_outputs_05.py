@@ -97,6 +97,31 @@ def nombre_snapshot(tf: str, ahora_ms: int, prefijo: str = "Bitcoin") -> str:
     return f"{prefijo}_{fecha:%d%m}_{fecha:%H%M}_{minutos_timeframe(tf)}.csv"
 
 
+def _limpiar_snapshots_anteriores(
+    salida_dir: Path, prefijo: str, tf: str, actual: Path
+) -> int:
+    """Elimina snapshots del mismo símbolo/timeframe excepto `actual`.
+
+    Solo se llama después de escribir y verificar el snapshot nuevo, de modo
+    que un fallo de escritura nunca elimina el último archivo válido.
+    Devuelve cuántos archivos eliminó.
+    """
+    if not salida_dir.is_dir():
+        return 0
+    sufijo = f"_{minutos_timeframe(tf)}.csv"
+    eliminados = 0
+    for archivo in salida_dir.iterdir():
+        if (
+            archivo.is_file()
+            and archivo != actual
+            and archivo.name.startswith(f"{prefijo}_")
+            and archivo.name.endswith(sufijo)
+        ):
+            archivo.unlink(missing_ok=True)
+            eliminados += 1
+    return eliminados
+
+
 def exportar_archivo(
     archivo_origen: Path,
     archivo_salida: Path,
@@ -138,16 +163,21 @@ def exportar_archivo(
 
     bytes_escritos = storage.escribir_csv(df, archivo_salida)
     salida_stat = archivo_salida.stat()
+    prefijo = PREFIJOS_SNAPSHOT.get(simbolo, "Bitcoin")
+    eliminados = _limpiar_snapshots_anteriores(
+        archivo_salida.parent, prefijo, tf, archivo_salida
+    )
     duracion_ms = (time.perf_counter() - inicio) * 1000
     LOGGER.debug(
         "Snapshot %s %s: filas=%d limite=%d columnas=%d bytes=%d "
-        "duracion_ms=%.1f zona=%s archivo=%s",
+        "eliminados=%d duracion_ms=%.1f zona=%s archivo=%s",
         simbolo,
         tf,
         len(df),
         limite,
         len(columnas),
         salida_stat.st_size,
+        eliminados,
         duracion_ms,
         _nombre_zona(tf),
         archivo_salida.name,
@@ -164,6 +194,7 @@ def exportar_archivo(
         "bytes_reescritos": bytes_escritos,
         "bytes_archivo": salida_stat.st_size,
         "archivo_salida": str(archivo_salida),
+        "eliminados": eliminados,
         "duracion_ms": round(duracion_ms, 2),
         "zona": _nombre_zona(tf),
     }

@@ -16,10 +16,6 @@ from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-# Se usará en el siguiente incremento (adjuntar archivo, prompt y respuesta).
-RUTA_PROMPT = PROJECT_ROOT / "logs" / "prompt_gemini.txt"
-
-NAVEGADOR = "google-chrome"
 CLASE_VENTANA = "google-chrome.Google-chrome"
 TITULO_GEMINI = "gemini"
 
@@ -46,7 +42,6 @@ TOLERANCIA_BBOX_ICONO = 4
 
 # Clics fijos. El segundo queda reservado para el flujo inverso.
 CLICK_EXPANDIR_PANEL = (20, 100)
-CLICK_COLAPSAR_PANEL = (286, 109)
 
 # Apertura de Chrome desde el menú Inicio de XFCE (Whisker Menu).
 # El panel está abajo a la izquierda; el icono de Inicio ocupa el primer
@@ -101,7 +96,6 @@ CLICK_COLUMNA_ARCHIVO_X = 760
 
 # Regiones (x0, y0, x1, y1) para validar cada paso con OCR.
 REGION_CONVERSACIONES = (650, 630, 1500, 735)
-REGION_COMPOSER_COMPACTO = (700, 900, 1050, 980)
 REGION_MENU_SUBIR = (780, 552, 1040, 600)
 REGION_TITULO_DIALOGO = (700, 82, 1450, 122)
 REGION_LISTA_ARCHIVOS = (630, 180, 1230, 500)
@@ -140,9 +134,6 @@ INTERVALO_OCR_S = 0.5
 # Snapshot 5m más reciente generado por data_ingestion.
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
-
-# Respaldo local de cada respuesta copiada de Gemini.
-RESPUESTAS_DIR = PROJECT_ROOT / "hola_deepseek"
 
 # Alertas de error por Telegram (mismos nombres que usa telegram_control).
 VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
@@ -216,9 +207,6 @@ MAX_ARCHIVOS_ABIERTOS_GRAFICOS = 128
 MAX_PIXELES_GRAFICA = 40_000_000
 MIN_ANCHO_GRAFICA = 320
 MIN_ALTO_GRAFICA = 200
-GRAFICOS_DIR = PROJECT_ROOT / "logs" / "graficos"
-NOMBRE_IMAGEN_GRAFICA = "imagen.png"
-
 EXIT_OK = 0
 EXIT_ENTORNO = 1
 EXIT_NAVEGADOR = 2

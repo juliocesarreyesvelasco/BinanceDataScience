@@ -65,7 +65,7 @@ def _enviar_mensaje(chat: str, token: str, texto: str) -> bool:
         ok = respuesta.status_code == 200 and bool(respuesta.json().get("ok"))
     except ValueError:
         ok = False
-    LOGGER.info(
+    LOGGER.debug(
         "Mensaje Telegram %s (http=%d, caracteres=%d).",
         "enviado" if ok else "rechazado",
         respuesta.status_code,
@@ -90,7 +90,7 @@ def enviar_texto_telegram(texto: str) -> bool:
         LOGGER.error("Texto Telegram no enviado: el contenido está vacío.")
         return False
 
-    LOGGER.info("Enviando respuesta a Telegram: bloques=%d.", len(bloques))
+    LOGGER.debug("Enviando respuesta a Telegram: bloques=%d.", len(bloques))
     enviados = 0
     for indice, bloque in enumerate(bloques, 1):
         if not _enviar_mensaje(chat, token, bloque):
@@ -120,7 +120,7 @@ def enviar_bullets_telegram(bullets: list[str]) -> bool:
         LOGGER.error("Bullets Telegram no enviados: la respuesta no tiene texto.")
         return False
 
-    LOGGER.info("Enviando respuesta a Telegram: bullets=%d.", len(limpios))
+    LOGGER.debug("Enviando respuesta a Telegram: bullets=%d.", len(limpios))
     enviados = 0
     for indice, bullet in enumerate(limpios, 1):
         bloques = _dividir_bloques(bullet, cfg.LIMITE_TELEGRAM - 4)
@@ -136,32 +136,32 @@ def enviar_bullets_telegram(bullets: list[str]) -> bool:
     return enviados > 0
 
 
-def enviar_documento_telegram(ruta: Path, caption: str = "") -> bool:
-    """Envía un archivo por sendDocument, sin comprimir (p. ej. imagen.png)."""
+def enviar_imagen_telegram(ruta: Path) -> bool:
+    """Envía una imagen por sendPhoto, sin caption ni texto adicional."""
     token, chat = _credenciales_telegram()
     if not token or not chat:
         LOGGER.error(
-            "Documento Telegram no enviado: falta %s o un chat (%s).",
+            "Imagen Telegram no enviada: falta %s o un chat (%s).",
             cfg.VARIABLE_TELEGRAM_TOKEN,
             "/".join(cfg.VARIABLES_TELEGRAM_CHAT),
         )
         return False
     if not ruta.is_file():
-        LOGGER.error("Documento Telegram no enviado: no existe el archivo.")
+        LOGGER.error("Imagen Telegram no enviada: no existe el archivo.")
         return False
 
-    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    url = f"https://api.telegram.org/bot{token}/sendPhoto"
     try:
         with ruta.open("rb") as archivo:
             respuesta = requests.post(
                 url,
-                data={"chat_id": chat, "caption": caption[:1024]},
-                files={"document": (ruta.name, archivo, "application/octet-stream")},
+                data={"chat_id": chat},
+                files={"photo": (ruta.name, archivo, "image/png")},
                 timeout=60.0,
             )
     except Exception as exc:
         # No se registra str(exc): puede incluir la URL con el token.
-        LOGGER.error("Documento Telegram falló por %s.", type(exc).__name__)
+        LOGGER.error("Imagen Telegram falló por %s.", type(exc).__name__)
         return False
 
     ok = False
@@ -169,9 +169,9 @@ def enviar_documento_telegram(ruta: Path, caption: str = "") -> bool:
         ok = respuesta.status_code == 200 and bool(respuesta.json().get("ok"))
     except ValueError:
         ok = False
-    LOGGER.info(
-        "Documento Telegram %s (http=%d, archivo=%s).",
-        "enviado" if ok else "rechazado",
+    LOGGER.debug(
+        "Imagen Telegram %s (http=%d, archivo=%s).",
+        "enviada" if ok else "rechazada",
         respuesta.status_code,
         ruta.name,
     )

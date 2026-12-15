@@ -115,7 +115,7 @@ def _activar_menu_inicio() -> None:
 
 def _lanzar_chrome() -> None:
     """Abre Chrome desde Inicio: clic, escribe 'chrome' y pulsa Enter."""
-    LOGGER.info("Abriendo Chrome desde el botón de Inicio de XFCE.")
+    LOGGER.debug("Abriendo Chrome desde el botón de Inicio de XFCE.")
     try:
         entrada.clic(*cfg.CLICK_INICIO)
         time.sleep(cfg.ESPERA_MENU_INICIO_S)
@@ -133,7 +133,7 @@ def _lanzar_chrome() -> None:
         raise ErrorNavegador(
             "PyAutoGUI no pudo pulsar Inicio o escribir la búsqueda de Chrome."
         ) from exc
-    LOGGER.info(
+    LOGGER.debug(
         "Secuencia enviada: Inicio -> %s -> Enter.", cfg.BUSQUEDA_CHROME
     )
 
@@ -245,7 +245,7 @@ def _validar_pantalla() -> None:
             f"{cfg.ANCHO_PANTALLA}x{cfg.ALTO_PANTALLA}. "
             "Ajusta config_00.py antes de continuar."
         )
-    LOGGER.info("Pantalla validada: %dx%d.", ancho, alto)
+    LOGGER.debug("Pantalla validada: %dx%d.", ancho, alto)
 
 
 def _ventana_maximizada(ventana: Ventana) -> tuple[bool, str]:
@@ -288,7 +288,7 @@ def _esperar_ventana_maximizada(ventana: Ventana) -> None:
         sondeos += 1
         correcta, detalle = _ventana_maximizada(ventana)
         if correcta:
-            LOGGER.info(
+            LOGGER.debug(
                 "Ventana %s maximizada en (0,0) confirmada tras %d sondeo(s) "
                 "en %.2fs.",
                 ventana.id_hex,
@@ -356,7 +356,7 @@ def cerrar_ventana(
     while time.monotonic() < limite:
         try:
             if _ventana_por_id(ventana.id_hex) is None:
-                LOGGER.info(
+                LOGGER.debug(
                     "Ventana %s cerrada con Ctrl+W en %.2f s.",
                     ventana.id_hex,
                     time.perf_counter() - inicio,
@@ -389,13 +389,13 @@ def cerrar_chrome() -> int:
     """
     abiertas = ventanas_chrome()
     if not abiertas:
-        LOGGER.info("No hay ventanas de Chrome abiertas; nada que cerrar.")
+        LOGGER.debug("No hay ventanas de Chrome abiertas; nada que cerrar.")
         return 0
     cerradas = 0
     for ventana in abiertas:
         if cerrar_ventana(ventana):
             cerradas += 1
-    LOGGER.info(
+    LOGGER.debug(
         "Ventanas de Chrome cerradas: %d/%d.", cerradas, len(abiertas)
     )
     return cerradas
@@ -408,7 +408,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
 
     ventana = _elegir_ventana(_listar_ventanas())
     if ventana is None:
-        LOGGER.info(
+        LOGGER.debug(
             "No hay una ventana de Gemini disponible; se abrirá Chrome "
             "desde el botón de Inicio."
         )
@@ -420,7 +420,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
             time.sleep(cfg.INTERVALO_SONDEO_S)
             ventana = _elegir_ventana(_listar_ventanas())
             if ventana is not None:
-                LOGGER.info(
+                LOGGER.debug(
                     "Ventana de Gemini detectada tras %d sondeo(s) y %.2fs: "
                     "%s — %s",
                     sondeos,
@@ -439,7 +439,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
                 f"{cfg.ESPERA_ARRANQUE_S:.0f}s."
             )
     else:
-        LOGGER.info(
+        LOGGER.debug(
             "Ventana de Gemini existente reutilizada: %s — %s",
             ventana.id_hex,
             ventana.titulo or "(sin título)",
@@ -449,7 +449,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
     _maximizar(ventana)
     _esperar_ventana_maximizada(ventana)
     time.sleep(cfg.ESPERA_UI_S)
-    LOGGER.info(
+    LOGGER.debug(
         "Chrome listo: ventana=%s titulo=%s duracion_s=%.2f.",
         ventana.id_hex,
         ventana.titulo,
@@ -494,7 +494,7 @@ def esperar_pagina_gemini(ventana: Ventana) -> None:
             cfg.TITULO_GEMINI in ultimo_titulo.lower()
             and visible
         ):
-            LOGGER.info(
+            LOGGER.debug(
                 "Página de Gemini lista en %.2fs tras %d sondeo(s) "
                 "(ventana=%s titulo=%r).",
                 time.perf_counter() - inicio,

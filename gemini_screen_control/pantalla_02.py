@@ -137,25 +137,6 @@ def _analizar_color(
     return total, (min_x, min_y, max_x, max_y)
 
 
-def contar_pixeles_color(
-    imagen: Image.Image,
-    caja: tuple[int, int, int, int],
-    saturacion_minima: int = 40,
-) -> int:
-    """Cuenta píxeles con diferencia entre canales RGB (icono multicolor)."""
-    total, _ = _analizar_color(imagen, caja, saturacion_minima)
-    return total
-
-
-def bbox_pixeles_color(
-    imagen: Image.Image,
-    caja: tuple[int, int, int, int],
-    saturacion_minima: int = 40,
-) -> tuple[int, int, int, int] | None:
-    _, bbox = _analizar_color(imagen, caja, saturacion_minima)
-    return bbox
-
-
 def _bbox_alineado(bbox: tuple[int, int, int, int] | None) -> bool:
     if bbox is None:
         return False
@@ -235,34 +216,6 @@ def pixeles_boton_enviar(imagen: Image.Image) -> int:
     return total
 
 
-def _contar_color(
-    imagen: Image.Image,
-    caja: tuple[int, int, int, int],
-    objetivo: tuple[int, int, int],
-    tolerancia: int,
-) -> int:
-    return contar_pixeles_color_cercano(imagen, caja, objetivo, tolerancia)
-
-
-def pixeles_boton_login(imagen: Image.Image) -> int:
-    return _contar_color(
-        imagen,
-        cfg.REGION_BOTON_LOGIN,
-        cfg.COLOR_BOTON_LOGIN,
-        cfg.TOLERANCIA_COLOR_LOGIN,
-    )
-
-
-def bbox_boton_login(imagen: Image.Image) -> tuple[int, int, int, int] | None:
-    _, bbox = _analizar_color_cercano(
-        imagen,
-        cfg.REGION_BOTON_LOGIN,
-        cfg.COLOR_BOTON_LOGIN,
-        cfg.TOLERANCIA_COLOR_LOGIN,
-    )
-    return bbox
-
-
 def _es_boton_login(
     total: int, bbox: tuple[int, int, int, int] | None
 ) -> bool:
@@ -291,18 +244,15 @@ def boton_login_visible(imagen: Image.Image) -> bool:
     return _es_boton_login(total, bbox)
 
 
-def pixeles_campo_password(imagen: Image.Image) -> int:
-    return _contar_color(
+def campo_password_visible(imagen: Image.Image) -> bool:
+    """La pantalla de contraseña de Google muestra el campo con borde azul."""
+    total, _ = _analizar_color_cercano(
         imagen,
         cfg.REGION_CAMPO_PASSWORD,
         cfg.COLOR_AZUL_GOOGLE,
         cfg.TOLERANCIA_COLOR_AZUL,
     )
-
-
-def campo_password_visible(imagen: Image.Image) -> bool:
-    """La pantalla de contraseña de Google muestra el campo con borde azul."""
-    return pixeles_campo_password(imagen) >= cfg.UMBRAL_PIXELES_PASSWORD
+    return total >= cfg.UMBRAL_PIXELES_PASSWORD
 
 
 def pagina_gemini_visible(imagen: Image.Image) -> bool:

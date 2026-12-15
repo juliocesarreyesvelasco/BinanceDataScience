@@ -14,7 +14,7 @@ sudo apt install -y x11-xserver-utils wmctrl xdotool xfce4-screenshooter python3
 | Unidad | Origen | Función |
 |---|---|---|
 | `binance-pipeline.timer` | `linux_services/` | Dispara el pipeline cada hora con retardo aleatorio de 20 s. |
-| `binance-pipeline.service` | `linux_services/` | Ejecuta `launcher.sh` como usuario `julioc` (`oneshot`). |
+| `binance-pipeline.service` | `linux_services/` | Ejecuta `launcher.sh --timer` como usuario `julioc` (`oneshot`): a las 10:00 y 18:00 descarga alts; el resto, BTC. |
 | `binance-telegram-bot.service` | `telegram_control/systemd/` | Bot de control; reinicia en fallo. |
 
 ## Instalación
@@ -26,6 +26,10 @@ sudo cp telegram_control/systemd/binance-telegram-bot.service /etc/systemd/syste
 sudo systemctl daemon-reload
 sudo systemctl enable --now binance-pipeline.timer
 sudo systemctl enable --now binance-telegram-bot.service
+
+# Si las unidades ya estaban instaladas, recargar y reiniciar el timer para
+# que tome el ExecStart actualizado (`launcher.sh --timer`).
+sudo systemctl restart binance-pipeline.timer
 ```
 
 El bot requiere `telegram_control/.env` con `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CONTROL_CHAT_ID`.

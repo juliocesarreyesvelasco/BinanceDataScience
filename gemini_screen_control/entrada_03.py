@@ -32,20 +32,6 @@ def _pyautogui():
     return pyautogui
 
 
-def tamano_pantalla() -> tuple[int, int]:
-    tamano = _pyautogui().size()
-    return int(tamano.width), int(tamano.height)
-
-
-def posicion() -> tuple[int, int]:
-    punto = _pyautogui().position()
-    return int(punto.x), int(punto.y)
-
-
-def mover(x: int, y: int) -> None:
-    _pyautogui().moveTo(x, y, duration=0)
-
-
 def clic(x: int, y: int) -> None:
     LOGGER.debug("Ejecutando clic en (%d, %d)", x, y)
     _pyautogui().click(x, y)

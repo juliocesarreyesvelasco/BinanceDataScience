@@ -243,7 +243,7 @@ def ejecutar_pipeline(symbols: list = None, data_dir: Path = None, exportar: boo
     simbolos_procesados = []
     logger.info(
         "[ETL] Inicio de ingesta: symbols=%s timeframes=%s exportar=%s.",
-        symbols,
+        "todos los pares" if symbols is None else symbols,
         TIMEFRAMES,
         exportar,
     )

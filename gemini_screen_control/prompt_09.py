@@ -64,7 +64,7 @@ def _confirmar_envio() -> int:
             imagen, cfg.REGION_COMPOSER_VACIO, "pregunta"
         )
         if not texto_pendiente and not adjunto_pendiente and vacio:
-            LOGGER.info(
+            LOGGER.debug(
                 "Envío confirmado: composer vacío y sin adjunto (intentos=%d).",
                 intentos,
             )
@@ -89,18 +89,18 @@ def escribir_y_enviar(ventana: navegador.Ventana, texto: str) -> ResultadoEnvio:
     entrada.clic(*cfg.CLICK_COMPOSER)
     time.sleep(cfg.INTERVALO_OCR_S)
 
-    LOGGER.info(
+    LOGGER.debug(
         "Escribiendo prompt en el composer: caracteres=%d.", len(texto)
     )
     entrada.escribir(texto, intervalo=cfg.INTERVALO_TECLADO_PROMPT_S)
 
     # El contenido no se valida por OCR: una lectura parcial puede bloquear un
     # prompt correctamente escrito.
-    LOGGER.info("Prompt escrito; pulsando Enter.")
+    LOGGER.debug("Prompt escrito; pulsando Enter.")
     entrada.tecla("enter")
     intentos = _confirmar_envio()
 
-    LOGGER.info(
+    LOGGER.debug(
         "Prompt enviado: caracteres=%d intentos_verificacion=%d duracion_s=%.2f.",
         len(texto),
         intentos,

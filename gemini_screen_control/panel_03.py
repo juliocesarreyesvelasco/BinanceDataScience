@@ -73,14 +73,14 @@ def asegurar_panel_expandido(
             _resumen_metricas(metricas),
         )
         if estado is EstadoPanel.EXPANDIDO:
-            LOGGER.info(
+            LOGGER.debug(
                 "Panel ya expandido (%s) duracion_s=%.2f.",
                 _resumen_metricas(metricas),
                 time.perf_counter() - inicio,
             )
             return ResultadoPanel(estado, estado, 0)
         if estado is EstadoPanel.COLAPSADO:
-            LOGGER.info("Panel colapsado detectado (%s).", _resumen_metricas(metricas))
+            LOGGER.debug("Panel colapsado detectado (%s).", _resumen_metricas(metricas))
             break
         time.sleep(cfg.INTERVALO_SONDEO_S)
 
@@ -100,7 +100,7 @@ def asegurar_panel_expandido(
         time.sleep(cfg.INTERVALO_SONDEO_S)
 
     x, y = cfg.CLICK_EXPANDIR_PANEL
-    LOGGER.info("Clic para expandir el panel en (%d, %d).", x, y)
+    LOGGER.debug("Clic para expandir el panel en (%d, %d).", x, y)
     entrada.clic(x, y)
     time.sleep(cfg.ESPERA_UI_S)
 
@@ -115,7 +115,7 @@ def asegurar_panel_expandido(
             _resumen_metricas(metricas_final),
         )
         if estado_final is EstadoPanel.EXPANDIDO:
-            LOGGER.info(
+            LOGGER.debug(
                 "Panel expandido confirmado (%s) duracion_s=%.2f.",
                 _resumen_metricas(metricas_final),
                 time.perf_counter() - inicio,

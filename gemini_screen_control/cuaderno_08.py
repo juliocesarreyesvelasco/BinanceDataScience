@@ -73,7 +73,7 @@ def _abrir_cuaderno():
             cfg.REGION_CONVERSACIONES,
             ("conversaciones anteriores", "analisis integral"),
         ):
-            LOGGER.info(
+            LOGGER.debug(
                 "Cuaderno TradingBitcoin abierto (intento=%d).", intento
             )
             return imagen
@@ -95,7 +95,7 @@ def _abrir_conversacion() -> None:
     """
     entrada.clic(*cfg.CLICK_CONVERSACION)
     time.sleep(cfg.ESPERA_CONVERSACION_LISTA_S)
-    LOGGER.info(
+    LOGGER.debug(
         "Conversación seleccionada; composer asumido listo tras %.1f s.",
         cfg.ESPERA_CONVERSACION_LISTA_S,
     )
@@ -109,7 +109,7 @@ def _abrir_menu_subir() -> None:
             time.sleep(cfg.INTERVALO_OCR_S)
             imagen = pantalla.capturar_pantalla()
             if _comprobar(imagen, cfg.REGION_MENU_SUBIR, ("subir archivos",)):
-                LOGGER.info(
+                LOGGER.debug(
                     "Menú del '+' abierto con la opción 'Subir archivos' "
                     "(intento=%d).",
                     intento,
@@ -131,7 +131,7 @@ def _abrir_dialogo() -> None:
         time.sleep(cfg.INTERVALO_OCR_S)
         imagen = pantalla.capturar_pantalla()
         if _comprobar(imagen, cfg.REGION_TITULO_DIALOGO, ("abrir archivos",)):
-            LOGGER.info("Diálogo 'Abrir archivos' visible.")
+            LOGGER.debug("Diálogo 'Abrir archivos' visible.")
             return
     raise ErrorCuaderno(
         "No se abrió el diálogo 'Abrir archivos' tras pulsar 'Subir archivos'."
@@ -159,7 +159,7 @@ def _localizar_archivo(archivo: str) -> tuple[int, int]:
 
     # Si la lista es larga, el archivo más reciente puede quedar fuera de la
     # vista. End desplaza la lista al final y se reintenta el OCR.
-    LOGGER.info(
+    LOGGER.debug(
         "El archivo %s no está visible; desplazando la lista al final.", archivo
     )
     entrada.tecla("end")
@@ -214,7 +214,7 @@ def _seleccionar_archivo(archivo: str) -> int:
                 f"El archivo '{archivo}' no quedó seleccionado en el diálogo "
                 f"(fila y={y})."
             )
-    LOGGER.info("Archivo seleccionado en el diálogo: %s (fila y=%d).", archivo, y)
+    LOGGER.debug("Archivo seleccionado en el diálogo: %s (fila y=%d).", archivo, y)
     return y
 
 
@@ -257,7 +257,7 @@ def _verificar_adjunto(archivo: str) -> int:
         lineas = ocr.reconocer(imagen, cfg.REGION_TARJETA_ADJUNTO)
         texto = _texto_tarjeta(lineas)
         if objetivo and objetivo in texto:
-            LOGGER.info(
+            LOGGER.debug(
                 "Adjunto verificado: %s (intentos=%d).", archivo, intentos
             )
             return intentos
@@ -294,11 +294,11 @@ def adjuntar_snapshot_5m(
 
     entrada.clic(*cfg.CLICK_ABRIR_DIALOGO)
     clics += 1
-    LOGGER.info("Clic en 'Abrir'; esperando la tarjeta del adjunto...")
+    LOGGER.debug("Clic en 'Abrir'; esperando la tarjeta del adjunto...")
 
     intentos = _verificar_adjunto(archivo)
 
-    LOGGER.info(
+    LOGGER.debug(
         "Adjunto completado: archivo=%s clics=%d intentos_verificacion=%d "
         "duracion_s=%.2f.",
         archivo,

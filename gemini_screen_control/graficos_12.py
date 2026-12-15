@@ -16,7 +16,6 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -249,14 +248,14 @@ def generar_imagen(texto: str, snapshot: Path) -> ResultadoGrafico:
         if not candidatas:
             return ResultadoGrafico(None, bloques, "el código no generó una imagen")
 
-        # El nombre solicitado para Telegram es imagen.png. Si el código guardó
-        # varios archivos se toma el más reciente y se normaliza ese nombre.
+        # El nombre para Telegram es imagen.png. Si el código guardó varios
+        # archivos se toma el más reciente. Se escribe en un directorio temporal
+        # independiente del sandbox; el orquestador lo elimina tras enviarla.
         origen = max(candidatas, key=lambda ruta: ruta.stat().st_mtime)
-        destino_dir = cfg.GRAFICOS_DIR / f"gemini_{datetime.now():%Y%m%d_%H%M%S}"
-        destino_dir.mkdir(parents=True, exist_ok=True)
-        destino = destino_dir / cfg.NOMBRE_IMAGEN_GRAFICA
+        destino_dir = Path(tempfile.mkdtemp(prefix="gemini_grafico_out_"))
+        destino = destino_dir / "imagen.png"
         _guardar_como_imagen_png(origen, destino)
-        LOGGER.info(
+        LOGGER.debug(
             "Gráfica generada: %s (bloques=%d duracion_s=%.2f).",
             destino,
             bloques,

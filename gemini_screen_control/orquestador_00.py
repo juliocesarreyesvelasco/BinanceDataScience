@@ -19,6 +19,7 @@ import argparse
 import logging
 import os
 import re
+import shutil
 import sys
 import time
 import traceback
@@ -53,29 +54,39 @@ def _parsear_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _log(mensaje: str) -> None:
+def _emitir(nivel: int, mensaje: str) -> None:
     linea = f"[{datetime.now():%H:%M:%S}] {mensaje}"
     print(linea, flush=True)
-    LOGGER.info(mensaje)
+    LOGGER.log(nivel, mensaje)
+
+
+def _log(mensaje: str) -> None:
+    """Detalle de ejecución: solo DEBUG."""
+    _emitir(logging.DEBUG, mensaje)
+
+
+def _hito(mensaje: str) -> None:
+    """Hito principal del flujo: INFO en gemini.log."""
+    _emitir(logging.INFO, mensaje)
 
 
 def _snapshot_5m_mas_reciente():
-    carpetas = [cfg.SNAPSHOT_DIR]
-    for carpeta in carpetas:
-        if not carpeta.is_dir():
-            continue
-        candidatos = [
-            ruta
-            for ruta in carpeta.glob(cfg.PATRON_SNAPSHOT_5M)
-            if ruta.is_file()
-        ]
-        if candidatos:
-            candidatos.sort(key=lambda ruta: ruta.stat().st_mtime)
-            return candidatos[-1]
-    raise cuaderno.ErrorCuaderno(
-        f"No hay snapshots 5m en {cfg.SNAPSHOT_DIR} "
-        f"(patrón {cfg.PATRON_SNAPSHOT_5M!r}). Ejecuta data_ingestion primero."
-    )
+    if not cfg.SNAPSHOT_DIR.is_dir():
+        raise cuaderno.ErrorCuaderno(
+            f"No hay snapshots 5m en {cfg.SNAPSHOT_DIR} "
+            f"(patrón {cfg.PATRON_SNAPSHOT_5M!r}). Ejecuta data_ingestion primero."
+        )
+    candidatos = [
+        ruta
+        for ruta in cfg.SNAPSHOT_DIR.glob(cfg.PATRON_SNAPSHOT_5M)
+        if ruta.is_file()
+    ]
+    if not candidatos:
+        raise cuaderno.ErrorCuaderno(
+            f"No hay snapshots 5m en {cfg.SNAPSHOT_DIR} "
+            f"(patrón {cfg.PATRON_SNAPSHOT_5M!r}). Ejecuta data_ingestion primero."
+        )
+    return max(candidatos, key=lambda ruta: ruta.stat().st_mtime)
 
 
 def _alertar_error(mensaje: str) -> None:
@@ -91,12 +102,12 @@ def _cerrar_chrome(motivo: str) -> bool:
         cerradas = navegador.cerrar_chrome()
         restantes = navegador.listar_ventanas_chrome()
         if restantes:
-            _log(
+            _hito(
                 f"Chrome no se cerró completamente ({motivo}): "
                 f"{len(restantes)} ventana(s) restantes."
             )
             return False
-        _log(f"Chrome cerrado con Ctrl+W ({motivo}): {cerradas} ventana(s).")
+        _hito(f"Chrome cerrado con Ctrl+W ({motivo}): {cerradas} ventana(s).")
         return True
     except Exception:
         LOGGER.exception("No se pudo cerrar Chrome con Ctrl+W: %s", motivo)
@@ -162,9 +173,12 @@ def _ejecutar_flujo() -> int:
             codigo = cfg.EXIT_ENTORNO
             return codigo
 
-        _log("Abriendo o enfocando Google Chrome...")
+        _hito("Abriendo o enfocando Google Chrome...")
         ventana = navegador.abrir_o_enfocar_chrome()
-        _log(f"Ventana lista: {ventana.id_hex} — {ventana.titulo or '(sin título)'}")
+        _hito(
+            f"Chrome listo: ventana={ventana.id_hex} "
+            f"título={ventana.titulo or '(sin título)'}."
+        )
 
         _log("Esperando la interfaz de Gemini...")
         navegador.esperar_pagina_gemini(ventana)
@@ -172,15 +186,16 @@ def _ejecutar_flujo() -> int:
         _log("Interfaz detectada. Verificando la sesión de Google...")
         resultado_sesion = sesion.asegurar_sesion_iniciada(ventana)
         if resultado_sesion.ya_activa:
-            _log("La sesión de Google ya estaba iniciada.")
+            _hito("Sesión de Google activa.")
         else:
-            _log(
+            _hito(
                 f"Sesión iniciada con {resultado_sesion.clics} clics "
                 f"(contraseña: {resultado_sesion.password_caracteres} caracteres)."
             )
 
         _log("Verificando el panel izquierdo...")
         resultado = panel.asegurar_panel_expandido(ventana)
+        _log(f"Estado final del panel: {resultado.estado_final.value}.")
     except (
         entrada.ErrorEntrada,
         navegador.ErrorNavegador,
@@ -204,11 +219,9 @@ def _ejecutar_flujo() -> int:
         else:
             _log("El panel izquierdo ya estaba expandido.")
 
-        _log(f"Estado final: {resultado.estado_final.value}.")
-
         try:
             archivo = _snapshot_5m_mas_reciente()
-            _log(f"Snapshot 5m más reciente: {archivo.name}")
+            _hito(f"Snapshot 5m seleccionado: {archivo.name}")
             _log("Abriendo TradingBitcoin y adjuntando el snapshot...")
             adjunto = cuaderno.adjuntar_snapshot_5m(ventana, archivo.name)
 
@@ -216,7 +229,7 @@ def _ejecutar_flujo() -> int:
             texto_prompt = PLANTILLA_PROMPT.format(
                 etiqueta=etiqueta, archivo=archivo.name
             )
-            LOGGER.info("Prompt completo: %s", texto_prompt)
+            LOGGER.debug("Prompt completo: %s", texto_prompt)
             _log("Escribiendo el prompt y enviándolo con Enter...")
             envio = prompt.escribir_y_enviar(ventana, texto_prompt)
         except (
@@ -237,12 +250,12 @@ def _ejecutar_flujo() -> int:
             codigo = cfg.EXIT_INESPERADO
             return codigo
 
-        _log(
+        _hito(
             f"Adjunto verificado: {adjunto.archivo} "
             f"(fila OCR y={adjunto.fila_y}, clics={adjunto.clics}, "
             f"verificaciones={adjunto.intentos_verificacion})."
         )
-        _log(
+        _hito(
             f"Prompt enviado ({envio.caracteres} caracteres, "
             f"verificaciones={envio.intentos_verificacion})."
         )
@@ -270,31 +283,7 @@ def _ejecutar_flujo() -> int:
             codigo = cfg.EXIT_INESPERADO
             return codigo
 
-        _log(
-            f"Respuesta copiada ({len(texto)} caracteres). "
-            "Guardando respaldo TXT..."
-        )
-        try:
-            ruta_respaldo = respuesta.guardar_respuesta_txt(texto)
-        except Exception as exc:
-            LOGGER.exception("No se pudo guardar el respaldo TXT: %s", exc)
-            _alertar_error(f"No se pudo guardar el respaldo TXT: {exc}")
-            codigo = cfg.EXIT_RESPUESTA
-            return codigo
-
-        _log(f"Respaldo guardado: {ruta_respaldo.name}. Enviando a Telegram...")
-        respaldo_enviado = alertas.enviar_documento_telegram(
-            ruta_respaldo,
-            f"Respaldo de respuesta Gemini · {archivo.name}",
-        )
-        if not respaldo_enviado:
-            _alertar_error(
-                f"No se pudo enviar el respaldo TXT {ruta_respaldo.name} "
-                "a Telegram."
-            )
-            codigo = cfg.EXIT_RESPUESTA
-            return codigo
-        _log("Respaldo TXT enviado a Telegram.")
+        _hito(f"Respuesta copiada ({len(texto)} caracteres).")
 
         _log("Estructurando bullets para Telegram...")
         bullets = respuesta.extraer_bullets(texto)
@@ -308,37 +297,45 @@ def _ejecutar_flujo() -> int:
             )
             texto_enviado = alertas.enviar_texto_telegram(texto)
 
-        _log(
-            "Procesando el código Python de la respuesta para generar "
-            f"{cfg.NOMBRE_IMAGEN_GRAFICA}..."
-        )
+        _log("Procesando el código Python de la respuesta para generar imagen.png...")
         grafico = graficos.generar_imagen(texto, archivo)
         grafica_enviada = False
-        if grafico.imagen is None:
-            _log(f"Gráfica no generada: {grafico.detalle}.")
-        else:
-            _log("Enviando la gráfica a Telegram...")
-            grafica_enviada = alertas.enviar_documento_telegram(
-                grafico.imagen,
-                f"Gráfica BTC · snapshot {archivo.name}",
-            )
+        try:
+            if grafico.imagen is None:
+                _log(f"Gráfica no generada: {grafico.detalle}.")
+            else:
+                _hito("Enviando texto e imagen a Telegram.")
+                grafica_enviada = alertas.enviar_imagen_telegram(grafico.imagen)
+        finally:
+            # La imagen temporal solo existe para el envío; no se acumula en
+            # logs/ ni en ninguna otra carpeta del proyecto.
+            if grafico.imagen is not None:
+                shutil.rmtree(grafico.imagen.parent, ignore_errors=True)
 
         alerta_completitud = respuesta.contiene_alerta_completitud(texto)
         resumen = (
             f"snapshot {archivo.name} · bullets {len(bullets)} · "
-            f"gráfica {'sí' if grafica_enviada else 'no'} · "
-            f"respaldo {ruta_respaldo.name}"
+            f"gráfica {'sí' if grafica_enviada else 'no'}"
         )
         if not texto_enviado:
             estado = f"⚠️ Gemini respondió; falló el envío de texto · {resumen}"
         elif not grafica_enviada:
             estado = f"⚠️ Gemini respondió sin gráfica · {resumen}"
         else:
-            estado = f"✅ Gemini OK · {resumen}"
+            # Éxito silencioso: la llegada del texto y la imagen ya lo confirma.
+            estado = ""
         if alerta_completitud:
-            estado += " · ⚠️ Gemini reporta prompt limitado"
-        alertas.notificar_resultado(estado)
-        _log(estado)
+            aviso = f"⚠️ Gemini reporta prompt limitado · {resumen}"
+            estado = f"{estado} · {aviso}" if estado else aviso
+        if not texto_enviado:
+            _hito(f"Fallo de envío de texto: {resumen}.")
+        elif not grafica_enviada:
+            _hito(f"Gráfica no enviada: {resumen}.")
+        if estado:
+            alertas.notificar_resultado(estado)
+            _log(estado)
+        else:
+            _hito(f"Flujo Gemini completado: {resumen}.")
         return cfg.EXIT_OK
 
 

@@ -14,8 +14,6 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
-from datetime import datetime
-from pathlib import Path
 
 import tkinter as tk
 
@@ -175,7 +173,7 @@ def _localizar_copiar() -> tuple[int, int]:
     imagen = pantalla.capturar_pantalla()
     icono = pantalla.localizar_icono_copiar(imagen)
     if icono is not None:
-        LOGGER.info("Icono de copiar visible en %s.", icono)
+        LOGGER.debug("Icono de copiar visible en %s.", icono)
         return icono
 
     for intento in range(1, cfg.MAX_SCROLLS_RESPUESTA + 1):
@@ -186,7 +184,7 @@ def _localizar_copiar() -> tuple[int, int]:
         imagen = pantalla.capturar_pantalla()
         icono = pantalla.localizar_icono_copiar(imagen)
         if icono is not None:
-            LOGGER.info(
+            LOGGER.debug(
                 "Icono de copiar encontrado tras %d scroll(s): %s.",
                 intento,
                 icono,
@@ -224,7 +222,7 @@ def _copiar_respuesta() -> str:
         entrada.clic(*icono)
         texto = _esperar_portapapeles(previo)
         if texto and _validar_texto(texto):
-            LOGGER.info(
+            LOGGER.debug(
                 "Respuesta copiada y validada: caracteres=%d intento=%d.",
                 len(texto),
                 intento,
@@ -239,20 +237,6 @@ def _copiar_respuesta() -> str:
         "No se pudo copiar la respuesta de Gemini o el portapapeles no "
         "coincide con el texto visible."
     )
-
-
-def guardar_respuesta_txt(texto: str) -> Path:
-    """Guarda el texto copiado en hola_deepseek/respuesta_gemini_DDMM_HHMM.txt."""
-    directorio = cfg.RESPUESTAS_DIR
-    directorio.mkdir(parents=True, exist_ok=True)
-    ruta = directorio / f"respuesta_gemini_{datetime.now():%d%m_%H%M}.txt"
-    ruta.write_text(texto, encoding="utf-8")
-    LOGGER.info(
-        "Respuesta de Gemini guardada: %s (caracteres=%d).",
-        ruta,
-        len(texto),
-    )
-    return ruta
 
 
 def esperar_respuesta(ventana: navegador.Ventana) -> str:
@@ -271,7 +255,7 @@ def esperar_respuesta(ventana: navegador.Ventana) -> str:
             mic_consecutivos += 1
             desconocidos = 0
             if mic_consecutivos >= cfg.LECTURAS_MIC_CONSECUTIVAS:
-                LOGGER.info(
+                LOGGER.debug(
                     "Respuesta terminada tras %.1f s.",
                     time.perf_counter() - inicio,
                 )
@@ -295,7 +279,7 @@ def esperar_respuesta(ventana: navegador.Ventana) -> str:
         )
 
     texto = _copiar_respuesta()
-    LOGGER.info(
+    LOGGER.debug(
         "Respuesta lista: caracteres=%d duracion_s=%.2f.",
         len(texto),
         time.perf_counter() - inicio,

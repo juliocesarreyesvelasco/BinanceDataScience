@@ -1,7 +1,8 @@
 """log_00.py: Logger propio del control de pantalla de Gemini.
 
-Escribe detalle de ventana, métricas de panel, clics y esperas en
-`logs/gemini.log`. Es independiente de los loggers del pipeline y de Telegram.
+Escribe los hitos del flujo en `logs/gemini.log`; el detalle de ventana,
+métricas, clics y esperas queda en DEBUG. Es independiente de los loggers del
+pipeline y de Telegram.
 """
 
 from __future__ import annotations
@@ -22,9 +23,9 @@ def configurar_logging_gemini(
 ) -> logging.Logger:
     """Configura el logger raíz de Gemini.
 
-    El archivo `logs/gemini.log` recibe DEBUG por defecto para conservar el
-    detalle de OCR, clics y sondeos. `consola=True` duplica esos mensajes en
-    stderr, útil para depuración manual.
+    El archivo `logs/gemini.log` recibe INFO por defecto para conservar solo
+    hitos. `consola=True` duplica también los mensajes DEBUG en stderr, útil
+    para depuración manual.
     """
     LOG_DIR.mkdir(exist_ok=True)
     logger = logging.getLogger(BASE_LOGGER)
@@ -32,20 +33,32 @@ def configurar_logging_gemini(
     logger.propagate = False
 
     ruta = str(GEMINI_LOG)
-    if not any(getattr(handler, "baseFilename", None) == ruta for handler in logger.handlers):
+    for handler in logger.handlers:
+        if getattr(handler, "baseFilename", None) == ruta:
+            handler.setLevel(logging.INFO)
+            break
+    else:
         handler = logging.FileHandler(GEMINI_LOG, encoding="utf-8")
-        handler.setLevel(logging.DEBUG)
+        handler.setLevel(logging.INFO)
         handler.setFormatter(logging.Formatter(FORMATO))
         logger.addHandler(handler)
 
-    if consola and not any(
-        getattr(handler, "_gemini_consola", False) for handler in logger.handlers
-    ):
+    consola_handler = next(
+        (
+            handler
+            for handler in logger.handlers
+            if getattr(handler, "_gemini_consola", False)
+        ),
+        None,
+    )
+    if consola and consola_handler is None:
         consola_handler = logging.StreamHandler()
-        consola_handler.setLevel(nivel)
         consola_handler.setFormatter(logging.Formatter(FORMATO))
         consola_handler._gemini_consola = True  # type: ignore[attr-defined]
         logger.addHandler(consola_handler)
+    if consola_handler is not None:
+        # En consola sí se muestra el detalle si se invoca con --debug.
+        consola_handler.setLevel(logging.DEBUG if consola else nivel)
     return logger
 
 
