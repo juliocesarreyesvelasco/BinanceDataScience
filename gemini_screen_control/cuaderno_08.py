@@ -2,7 +2,8 @@
 
 Flujo:
 1. Clic en el cuaderno "TradingBitcoin" (panel izquierdo expandido).
-2. Clic en la única conversación del cuaderno.
+2. Clic en la única conversación del cuaderno y espera fija de 4 segundos
+   (sin validar el composer por OCR).
 3. Clic en "+" del composer.
 4. Clic en "Subir archivos".
 5. En el diálogo, localizar por OCR la fila `Bitcoin_DDMM_HHMM_5.csv`,
@@ -26,6 +27,7 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
+import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("cuaderno")
@@ -75,6 +77,7 @@ def _abrir_cuaderno():
             LOGGER.info(
                 "Cuaderno TradingBitcoin abierto (intento=%d).", intento
             )
+            alertas.notificar_paso(imagen, "Cuaderno TradingBitcoin abierto")
             return imagen
         LOGGER.warning(
             "El cuaderno no mostró la conversación esperada (intento=%d).",
@@ -87,22 +90,22 @@ def _abrir_cuaderno():
 
 
 def _abrir_conversacion() -> None:
-    for intento in range(1, 3):
-        entrada.clic(*cfg.CLICK_CONVERSACION)
-        time.sleep(cfg.ESPERA_CUADERNO_S)
-        imagen = pantalla.capturar_pantalla()
-        if _comprobar(imagen, cfg.REGION_COMPOSER_COMPACTO, ("pregunta",)):
-            LOGGER.info(
-                "Conversación abierta y composer visible (intento=%d).", intento
-            )
-            return
-        LOGGER.warning(
-            "El composer no apareció tras abrir la conversación (intento=%d).",
-            intento,
-        )
-    raise ErrorCuaderno(
-        "No se abrió la conversación del cuaderno: el campo "
-        "'Pregunta a Gemini' no es visible."
+    """Selecciona el chat objetivo y espera a que la vista quede lista.
+
+    No se valida el placeholder por OCR: una vez seleccionado el chat se espera
+    un tiempo fijo y se continúa con el adjunto del snapshot.
+    """
+    entrada.clic(*cfg.CLICK_CONVERSACION)
+    time.sleep(cfg.ESPERA_CONVERSACION_LISTA_S)
+    imagen = pantalla.capturar_pantalla()
+    LOGGER.info(
+        "Conversación seleccionada; composer asumido listo tras %.1f s.",
+        cfg.ESPERA_CONVERSACION_LISTA_S,
+    )
+    alertas.notificar_paso(
+        imagen,
+        "Conversación abierta",
+        f"Chat seleccionado · espera {cfg.ESPERA_CONVERSACION_LISTA_S:.0f} s",
     )
 
 
@@ -137,6 +140,7 @@ def _abrir_dialogo() -> None:
         imagen = pantalla.capturar_pantalla()
         if _comprobar(imagen, cfg.REGION_TITULO_DIALOGO, ("abrir archivos",)):
             LOGGER.info("Diálogo 'Abrir archivos' visible.")
+            alertas.notificar_paso(imagen, "Selector de archivos abierto")
             return
     raise ErrorCuaderno(
         "No se abrió el diálogo 'Abrir archivos' tras pulsar 'Subir archivos'."
@@ -220,6 +224,9 @@ def _seleccionar_archivo(archivo: str) -> int:
                 f"(fila y={y})."
             )
     LOGGER.info("Archivo seleccionado en el diálogo: %s (fila y=%d).", archivo, y)
+    alertas.notificar_paso(
+        imagen, "Snapshot seleccionado", f"Archivo: {archivo}"
+    )
     return y
 
 
@@ -264,6 +271,11 @@ def _verificar_adjunto(archivo: str) -> int:
         if objetivo and objetivo in texto:
             LOGGER.info(
                 "Adjunto verificado: %s (intentos=%d).", archivo, intentos
+            )
+            alertas.notificar_paso(
+                imagen,
+                "Snapshot adjunto verificado",
+                f"Archivo: {archivo}",
             )
             return intentos
         ultimo_estado = f"OCR tarjeta={[l.texto for l in lineas]}"

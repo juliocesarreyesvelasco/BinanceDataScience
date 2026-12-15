@@ -15,7 +15,14 @@ from dotenv import load_dotenv
 from telegram import KeyboardButton, ReplyKeyboardMarkup, Update
 from telegram.ext import Application, CommandHandler, ContextTypes, MessageHandler, filters
 
-from control_orchestrator_01 import MODES, JobManager, configurar_logging_telegram
+from control_orchestrator_01 import (
+    EXIT_DESCARGA_OK,
+    EXIT_GEMINI_OK,
+    EXIT_GEMINI_OMITIDO,
+    MODES,
+    JobManager,
+    configurar_logging_telegram,
+)
 
 CONTROL_DIR = Path(__file__).resolve().parent
 load_dotenv(CONTROL_DIR / ".env")
@@ -34,10 +41,14 @@ try:
 except ValueError as exc:
     raise SystemExit(f"[ERROR] TELEGRAM_CONTROL_CHAT_ID no es numérico: {exc}") from exc
 
-BTN_INGEST = "📥 Ejecutar ingesta"
+BTN_INGEST = "📥 Solo descarga BTC"
+BTN_GEMINI = "🚀 Descarga + Gemini"
 
 MENU = ReplyKeyboardMarkup(
-    [[KeyboardButton(BTN_INGEST)]],
+    [
+        [KeyboardButton(BTN_INGEST)],
+        [KeyboardButton(BTN_GEMINI)],
+    ],
     resize_keyboard=True,
     is_persistent=True,
     input_field_placeholder="Elige una opción",
@@ -93,16 +104,31 @@ async def _watch_job(mensaje, mode: str) -> None:
         return
 
     label = MODES[mode]["label"]
+    duracion = _fmt_duration(result.duration_s)
 
-    if result.returncode == 0:
-        texto = f"✅ {label.capitalize()} terminó correctamente en {_fmt_duration(result.duration_s)}."
+    if result.returncode == EXIT_GEMINI_OK:
+        texto = f"✅ Descarga + Gemini completados en {duracion}."
+    elif result.returncode == EXIT_DESCARGA_OK:
+        if mode == "gemini":
+            texto = (
+                f"⚠️ Descarga completada en {duracion}, pero Gemini no se "
+                "ejecutó."
+            )
+        else:
+            texto = f"✅ Solo descarga BTC completada en {duracion}."
+    elif result.returncode == EXIT_GEMINI_OMITIDO:
+        texto = (
+            f"⚠️ Descarga completada en {duracion}; Gemini no se ejecutó "
+            "(pantalla bloqueada o sin snapshot disponible)."
+        )
     else:
         texto = (
             f"❌ {label.capitalize()} falló con código {result.returncode} "
-            f"tras {_fmt_duration(result.duration_s)}."
+            f"tras {duracion}."
         )
-        if result.tail:
-            texto += "\n\nÚltimas líneas:\n" + result.tail
+
+    if result.returncode not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK) and result.tail:
+        texto += "\n\nÚltimas líneas:\n" + result.tail
 
     texto = texto[:3900]
     try:
@@ -117,6 +143,10 @@ async def _watch_job(mensaje, mode: str) -> None:
 
 async def on_ingest(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _start_job(update, context, "ingest")
+
+
+async def on_gemini(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _start_job(update, context, "gemini")
 
 
 async def _post_init(application: Application) -> None:
@@ -140,6 +170,7 @@ def main() -> int:
     application.add_handler(CommandHandler(["start", "menu"], cmd_menu, filters=chat_filter))
     application.add_handler(CommandHandler("estado", cmd_estado, filters=chat_filter))
     application.add_handler(MessageHandler(filters.Text([BTN_INGEST]) & chat_filter, on_ingest))
+    application.add_handler(MessageHandler(filters.Text([BTN_GEMINI]) & chat_filter, on_gemini))
 
     LOGGER.info("Bot de control iniciado; escuchando en long polling.")
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)

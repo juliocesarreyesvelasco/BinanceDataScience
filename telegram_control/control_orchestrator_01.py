@@ -27,8 +27,22 @@ LOCK_FILE = PROJECT_ROOT / "logs" / "pipeline.lock"
 LOG_FILE = PROJECT_ROOT / "logs" / "telegram.log"
 
 MODES = {
-    "ingest": {"label": "ingesta", "flags": []},
+    # Telegram siempre opera solo con BTC. "ingest" no toca el escritorio;
+    # "gemini" lanza además el flujo de pantalla con mouse y teclado.
+    "ingest": {
+        "label": "solo descarga BTC",
+        "flags": ["--symbols", "BTCUSDT", "--sin-gemini"],
+    },
+    "gemini": {
+        "label": "descarga + Gemini (BTC)",
+        "flags": ["--symbols", "BTCUSDT", "--forzar-gemini"],
+    },
 }
+
+# Códigos del orquestador maestro: permiten distinguir descarga de Gemini.
+EXIT_DESCARGA_OK = 0
+EXIT_GEMINI_OK = 20
+EXIT_GEMINI_OMITIDO = 21
 
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
@@ -311,7 +325,11 @@ async def _run_standalone(mode: str, dry_run: bool) -> int:
     if result.tail:
         print("--- últimas líneas ---")
         print(result.tail)
-    return 0 if result.returncode == 0 else result.returncode
+    return (
+        0
+        if result.returncode in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK)
+        else result.returncode
+    )
 
 
 def main() -> int:

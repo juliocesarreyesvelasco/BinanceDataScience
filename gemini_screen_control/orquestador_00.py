@@ -28,6 +28,7 @@ import alertas_07 as alertas
 import config_00 as cfg
 import cuaderno_08 as cuaderno
 import entrada_03 as entrada
+import graficos_12 as graficos
 import navegador_01 as navegador
 import ocr_06 as ocr
 import panel_03 as panel
@@ -86,13 +87,22 @@ def _alertar_error(mensaje: str) -> None:
         LOGGER.exception("No se pudo guardar o enviar la alerta de error.")
 
 
-def _cerrar_chrome(motivo: str) -> None:
-    """Cierra la ventana de Chrome para no dejar el escritorio a medias."""
+def _cerrar_chrome(motivo: str) -> bool:
+    """Cierra Chrome con Ctrl+W; True si no queda ninguna ventana abierta."""
     try:
         cerradas = navegador.cerrar_chrome()
-        _log(f"Chrome cerrado tras el fallo ({motivo}): {cerradas} ventana(s).")
+        restantes = navegador.listar_ventanas_chrome()
+        if restantes:
+            _log(
+                f"Chrome no se cerró completamente ({motivo}): "
+                f"{len(restantes)} ventana(s) restantes."
+            )
+            return False
+        _log(f"Chrome cerrado con Ctrl+W ({motivo}): {cerradas} ventana(s).")
+        return True
     except Exception:
-        LOGGER.exception("No se pudo cerrar Chrome tras el fallo: %s", motivo)
+        LOGGER.exception("No se pudo cerrar Chrome con Ctrl+W: %s", motivo)
+        return False
 
 
 MESES = (
@@ -112,9 +122,8 @@ MESES = (
 
 PLANTILLA_PROMPT = (
     "{etiqueta} te comparto el archivo CSV en microestructura de 5 minutos, "
-    "analiza los datos presentados, haz tu enfasis en la microestructura "
-    "actual y proyecta el siguiente movimiento mas probable en base a las "
-    "posiciones actuales de los actores del mercado, se breve y directo."
+    "el archivo adjunto se llama {archivo}. Analiza los datos presentados "
+    "bajo las condiciones indicadas en output_predeterminado_tradingbitcoin.md"
 )
 
 PATRON_NOMBRE_SNAPSHOT = re.compile(
@@ -123,7 +132,7 @@ PATRON_NOMBRE_SNAPSHOT = re.compile(
 
 
 def _etiqueta_snapshot(archivo) -> str:
-    """Convierte Bitcoin_DDMM_HHMM_TF.csv en 'D <mes> HH:MM'."""
+    """Convierte Bitcoin_DDMM_HHMM_TF.csv en 'DD mes HH:MM'."""
     coincidencia = PATRON_NOMBRE_SNAPSHOT.match(archivo.name)
     if not coincidencia:
         raise cuaderno.ErrorCuaderno(
@@ -136,23 +145,14 @@ def _etiqueta_snapshot(archivo) -> str:
             f"Mes inválido en '{archivo.name}': {coincidencia['mes']}."
         )
     return (
-        f"{dia} {MESES[mes - 1]} "
+        f"{dia:02d} {MESES[mes - 1]} "
         f"{coincidencia['hora']}:{coincidencia['minuto']}"
     )
 
 
-def main() -> int:
-    args = _parsear_args()
-    configurar_logging_gemini(logging.DEBUG, consola=args.debug)
-    inicio = time.perf_counter()
+def _ejecutar_flujo() -> int:
+    """Ejecuta el flujo completo; el cierre de Chrome lo gobierna `main`."""
     codigo = cfg.EXIT_INESPERADO
-
-    LOGGER.info(
-        "===== Inicio del orquestador Gemini: pid=%s display=%s debug=%s =====",
-        os.getpid(),
-        os.environ.get("DISPLAY", "(sin definir)"),
-        args.debug,
-    )
 
     try:
         if not os.environ.get("DISPLAY"):
@@ -192,14 +192,12 @@ def main() -> int:
     ) as exc:
         LOGGER.error("Flujo abortado: %s", exc)
         print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
-        _cerrar_chrome("etapa inicial")
         codigo = getattr(exc, "codigo", cfg.EXIT_INESPERADO)
         return codigo
     except Exception as exc:  # Red de seguridad para no dejar el flujo a medias.
         LOGGER.exception("Fallo inesperado en el orquestador Gemini: %s", exc)
         print(f"[ERROR] Fallo inesperado: {exc}", file=sys.stderr, flush=True)
         traceback.print_exc()
-        _cerrar_chrome("etapa inicial")
         codigo = cfg.EXIT_INESPERADO
         return codigo
     else:
@@ -209,6 +207,11 @@ def main() -> int:
             _log("El panel izquierdo ya estaba expandido.")
 
         _log(f"Estado final: {resultado.estado_final.value}.")
+        alertas.notificar_paso(
+            pantalla.capturar_pantalla(),
+            "Gemini listo",
+            "Chrome, sesión y panel verificados",
+        )
 
         try:
             archivo = _snapshot_5m_mas_reciente()
@@ -217,7 +220,9 @@ def main() -> int:
             adjunto = cuaderno.adjuntar_snapshot_5m(ventana, archivo.name)
 
             etiqueta = _etiqueta_snapshot(archivo)
-            texto_prompt = PLANTILLA_PROMPT.format(etiqueta=etiqueta)
+            texto_prompt = PLANTILLA_PROMPT.format(
+                etiqueta=etiqueta, archivo=archivo.name
+            )
             LOGGER.info("Prompt completo: %s", texto_prompt)
             _log("Escribiendo el prompt y enviándolo con Enter...")
             envio = prompt.escribir_y_enviar(ventana, texto_prompt)
@@ -230,14 +235,12 @@ def main() -> int:
             LOGGER.error("Fallo en el flujo de adjunto/prompt: %s", exc)
             print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
             _alertar_error(str(exc))
-            _cerrar_chrome("adjunto/prompt")
             codigo = getattr(exc, "codigo", cfg.EXIT_INESPERADO)
             return codigo
         except Exception as exc:  # Red de seguridad del flujo de adjunto.
             LOGGER.exception("Fallo inesperado en adjunto/prompt: %s", exc)
             print(f"[ERROR] Fallo inesperado: {exc}", file=sys.stderr, flush=True)
             _alertar_error(f"Fallo inesperado: {exc}")
-            _cerrar_chrome("adjunto/prompt")
             codigo = cfg.EXIT_INESPERADO
             return codigo
 
@@ -265,42 +268,134 @@ def main() -> int:
             LOGGER.error("Fallo al esperar/copiar la respuesta: %s", exc)
             print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
             _alertar_error(str(exc))
-            _cerrar_chrome("respuesta")
             codigo = getattr(exc, "codigo", cfg.EXIT_RESPUESTA)
             return codigo
         except Exception as exc:  # Red de seguridad de la etapa de respuesta.
             LOGGER.exception("Fallo inesperado al copiar la respuesta: %s", exc)
             print(f"[ERROR] Fallo inesperado: {exc}", file=sys.stderr, flush=True)
             _alertar_error(f"Fallo inesperado al copiar la respuesta: {exc}")
-            _cerrar_chrome("respuesta")
             codigo = cfg.EXIT_INESPERADO
             return codigo
 
         _log(
             f"Respuesta copiada ({len(texto)} caracteres). "
-            "Enviando a Telegram..."
+            "Guardando respaldo TXT..."
         )
-        enviado = alertas.enviar_texto_telegram(texto)
-        if enviado:
-            estado = (
-                f"✅ Gemini OK · snapshot {archivo.name} · "
-                f"respuesta {len(texto)} caracteres"
+        try:
+            ruta_respaldo = respuesta.guardar_respuesta_txt(texto)
+        except Exception as exc:
+            LOGGER.exception("No se pudo guardar el respaldo TXT: %s", exc)
+            _alertar_error(f"No se pudo guardar el respaldo TXT: {exc}")
+            codigo = cfg.EXIT_RESPUESTA
+            return codigo
+
+        _log(f"Respaldo guardado: {ruta_respaldo.name}. Enviando a Telegram...")
+        respaldo_enviado = alertas.enviar_documento_telegram(
+            ruta_respaldo,
+            f"Respaldo de respuesta Gemini · {archivo.name}",
+        )
+        if not respaldo_enviado:
+            _alertar_error(
+                f"No se pudo enviar el respaldo TXT {ruta_respaldo.name} "
+                "a Telegram."
             )
+            codigo = cfg.EXIT_RESPUESTA
+            return codigo
+        _log("Respaldo TXT enviado a Telegram.")
+        alertas.notificar_paso(
+            pantalla.capturar_pantalla(),
+            "Respuesta copiada y validada",
+            f"Caracteres: {len(texto)} · respaldo: {ruta_respaldo.name}",
+        )
+
+        _log("Estructurando bullets para Telegram...")
+        bullets = respuesta.extraer_bullets(texto)
+        if bullets:
+            _log(f"Enviando {len(bullets)} bullet(s) a Telegram...")
+            texto_enviado = alertas.enviar_bullets_telegram(bullets)
         else:
-            estado = (
-                f"⚠️ Gemini respondió pero el envío a Telegram falló · "
-                f"snapshot {archivo.name} · respuesta {len(texto)} caracteres"
+            _log(
+                "No se encontraron bullets narrativos; se envía el texto "
+                "completo como respaldo."
             )
+            texto_enviado = alertas.enviar_texto_telegram(texto)
+
+        _log(
+            "Procesando el código Python de la respuesta para generar "
+            f"{cfg.NOMBRE_IMAGEN_GRAFICA}..."
+        )
+        grafico = graficos.generar_imagen(texto, archivo)
+        grafica_enviada = False
+        if grafico.imagen is None:
+            _log(f"Gráfica no generada: {grafico.detalle}.")
+        else:
+            _log("Enviando la gráfica a Telegram...")
+            grafica_enviada = alertas.enviar_documento_telegram(
+                grafico.imagen,
+                f"Gráfica BTC · snapshot {archivo.name}",
+            )
+
+        alerta_completitud = respuesta.contiene_alerta_completitud(texto)
+        resumen = (
+            f"snapshot {archivo.name} · bullets {len(bullets)} · "
+            f"gráfica {'sí' if grafica_enviada else 'no'} · "
+            f"respaldo {ruta_respaldo.name}"
+        )
+        if not texto_enviado:
+            estado = f"⚠️ Gemini respondió; falló el envío de texto · {resumen}"
+        elif not grafica_enviada:
+            estado = f"⚠️ Gemini respondió sin gráfica · {resumen}"
+        else:
+            estado = f"✅ Gemini OK · {resumen}"
+        if alerta_completitud:
+            estado += " · ⚠️ Gemini reporta prompt limitado"
         alertas.notificar_resultado(estado)
+        alertas.notificar_paso(
+            pantalla.capturar_pantalla(),
+            "Flujo Gemini completado",
+            estado,
+        )
         _log(estado)
-        codigo = cfg.EXIT_OK
-        return codigo
+        return cfg.EXIT_OK
+
+
+def main() -> int:
+    args = _parsear_args()
+    configurar_logging_gemini(logging.DEBUG, consola=args.debug)
+    inicio = time.perf_counter()
+    codigo = cfg.EXIT_INESPERADO
+
+    LOGGER.info(
+        "===== Inicio del orquestador Gemini: pid=%s display=%s debug=%s =====",
+        os.getpid(),
+        os.environ.get("DISPLAY", "(sin definir)"),
+        args.debug,
+    )
+
+    try:
+        # El resultado se captura antes del finally para que un fallo de cierre
+        # pueda cambiar el código de salida aunque el flujo haya tenido éxito.
+        codigo = _ejecutar_flujo()
     finally:
+        chrome_cerrado = _cerrar_chrome("fin del flujo")
+        if not chrome_cerrado:
+            if codigo == cfg.EXIT_OK:
+                codigo = cfg.EXIT_CIERRE_CHROME
+            try:
+                alertas.notificar_resultado(
+                    "⚠️ Chrome no se cerró con Ctrl+W al finalizar el flujo. "
+                    f"Código de salida: {codigo}."
+                )
+            except Exception:
+                LOGGER.exception(
+                    "No se pudo notificar el fallo de cierre de Chrome."
+                )
         LOGGER.info(
             "===== Fin del orquestador Gemini: codigo=%d duracion_s=%.2f =====",
             codigo,
             time.perf_counter() - inicio,
         )
+    return codigo
 
 
 if __name__ == "__main__":

@@ -123,7 +123,7 @@ class CuentaRegresivaApp:
 
         btn_gemini = tk.Button(
             frame_btn,
-            text="Descarga + Gemini\n(usa mouse/teclado)",
+            text="Descarga + Gemini\n(solo BTC · mouse/teclado)",
             font=("Arial", 11, "bold"),
             bg="#2e7d32",
             fg="white",

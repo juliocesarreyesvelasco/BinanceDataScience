@@ -11,8 +11,11 @@ Flujo:
 
 from __future__ import annotations
 
+import re
 import time
 import unicodedata
+from datetime import datetime
+from pathlib import Path
 
 import tkinter as tk
 
@@ -21,6 +24,7 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
+import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("respuesta")
@@ -80,6 +84,57 @@ def _tokens(texto: str) -> set[str]:
         for palabra in limpio.split()
         if len(palabra) >= cfg.LONGITUD_MINIMA_TOKEN
     }
+
+
+PATRON_BLOQUE_CERRADO = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
+PATRON_VINETAS = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+")
+
+
+def _limpiar_markdown(texto: str) -> str:
+    """Quita marcas básicas de markdown para que Telegram lo muestre limpio."""
+    limpio = texto.replace("**", "").replace("__", "").replace("`", "")
+    limpio = re.sub(r"^#{1,6}\s*", "", limpio)
+    limpio = PATRON_VINETAS.sub("", limpio)
+    return " ".join(limpio.split()).strip()
+
+
+def extraer_bullets(texto: str) -> list[str]:
+    """Convierte la parte narrativa de la respuesta en bullets para Telegram.
+
+    Los bloques de código y su salida de consola no se envían como texto: el
+    código se procesa aparte para generar la imagen. Las líneas de continuación
+    se unen al bullet anterior; una línea que empieza con viñeta inicia otro.
+    """
+    narrativa = PATRON_BLOQUE_CERRADO.sub("", texto)
+    bullets: list[str] = []
+    actual: list[str] = []
+
+    def cerrar() -> None:
+        if not actual:
+            return
+        limpio = _limpiar_markdown(" ".join(actual))
+        if limpio:
+            bullets.append(limpio)
+        actual.clear()
+
+    for linea in narrativa.splitlines():
+        limpia = linea.strip()
+        if not limpia:
+            cerrar()
+            continue
+        normalizada = ocr.normalizar(limpia)
+        es_alerta = "notimportante" in normalizada
+        if PATRON_VINETAS.match(limpia) or es_alerta:
+            cerrar()
+        actual.append(limpia)
+    cerrar()
+    return bullets
+
+
+def contiene_alerta_completitud(texto: str) -> bool:
+    """True si Gemini marcó que el prompt limita el análisis."""
+    objetivo = ocr.normalizar(cfg.ALERTA_COMPLETITUD)
+    return objetivo in ocr.normalizar(texto)
 
 
 def _validar_texto(texto: str) -> bool:
@@ -187,6 +242,20 @@ def _copiar_respuesta() -> str:
     )
 
 
+def guardar_respuesta_txt(texto: str) -> Path:
+    """Guarda el texto copiado en hola_deepseek/respuesta_gemini_DDMM_HHMM.txt."""
+    directorio = cfg.RESPUESTAS_DIR
+    directorio.mkdir(parents=True, exist_ok=True)
+    ruta = directorio / f"respuesta_gemini_{datetime.now():%d%m_%H%M}.txt"
+    ruta.write_text(texto, encoding="utf-8")
+    LOGGER.info(
+        "Respuesta de Gemini guardada: %s (caracteres=%d).",
+        ruta,
+        len(texto),
+    )
+    return ruta
+
+
 def esperar_respuesta(ventana: navegador.Ventana) -> str:
     """Espera el micrófono, localiza copiar y devuelve el texto copiado."""
     inicio = time.perf_counter()
@@ -206,6 +275,11 @@ def esperar_respuesta(ventana: navegador.Ventana) -> str:
                 LOGGER.info(
                     "Respuesta terminada tras %.1f s.",
                     time.perf_counter() - inicio,
+                )
+                alertas.notificar_paso(
+                    imagen,
+                    "Respuesta terminada",
+                    f"Espera: {time.perf_counter() - inicio:.0f}s",
                 )
                 break
         else:

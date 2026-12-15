@@ -8,8 +8,8 @@ MAIN_SCRIPT="$BOT_DIR/orchestrator_01.py"
 GUI_SCRIPT="$BOT_DIR/gui_countdown_00.py"
 ORQUESTADOR_LOG="$BOT_DIR/logs/orquestador.log"
 
-# Horas locales en las que se ingieren las alts (el resto: solo BTC).
-HORAS_ALTS="10 16 21"
+# Horas locales en las que el timer puede ingerir alts (el resto: solo BTC).
+HORAS_ALTS="10 18"
 
 mkdir -p "$BOT_DIR/logs"
 exec >> "$ORQUESTADOR_LOG" 2>&1
@@ -70,9 +70,22 @@ fi
 
 # 3. INTERFAZ GRÁFICA: cuenta regresiva con 3 opciones
 #    0 = solo descarga, 2 = descarga + Gemini, 1 = cancelar (timeout = 2).
+pantalla_bloqueada() {
+    command -v loginctl >/dev/null 2>&1 || return 1
+    for sesion in $(loginctl list-sessions --no-legend 2>/dev/null | awk '{print $1}'); do
+        estado=$(loginctl show-session "$sesion" -p LockedHint --value 2>/dev/null)
+        [ "$estado" = "yes" ] && return 0
+    done
+    return 1
+}
+
 echo "[GUI] Evaluando disponibilidad de pantalla para cuenta regresiva..."
 GEMINI_FLAGS=""
-if [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
+FORZAR_BTC_GEMINI=0
+if pantalla_bloqueada; then
+    echo "[GUI] Pantalla bloqueada: se omite Gemini y solo se ejecuta la descarga."
+    GEMINI_FLAGS="--sin-gemini"
+elif [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
     "$VENV_DIR/bin/python3" "$GUI_SCRIPT"
     GUI_CODE=$?
 
@@ -82,7 +95,9 @@ if [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
             GEMINI_FLAGS="--sin-gemini"
             ;;
         2)
-            echo "[INFO] Modo elegido: descarga + Gemini."
+            echo "[INFO] Modo elegido: descarga + Gemini (solo BTCUSDT)."
+            GEMINI_FLAGS="--forzar-gemini"
+            FORZAR_BTC_GEMINI=1
             ;;
         1)
             echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
@@ -98,21 +113,31 @@ else
     GEMINI_FLAGS="--sin-gemini"
 fi
 
-# 3.b Cadencia por símbolo (solo bajo systemd).
-#     BTC se ingiere cada hora; las alts, solo en HORAS_ALTS. Las ejecuciones
-#     manuales (sin INVOCATION_ID) procesan todos los pares.
-SCHEDULE_FLAGS=""
+# 3.b Cadencia por símbolo.
+#     - Telegram y las ejecuciones manuales del launcher: siempre BTCUSDT.
+#     - Timer: BTCUSDT salvo a las 10:00 y 18:00, cuando puede incluir alts.
+#     - "Descarga + Gemini": siempre BTCUSDT (se fuerza más abajo).
+SCHEDULE_FLAGS="--symbols BTCUSDT"
 if [ -n "${INVOCATION_ID:-}" ]; then
     HOUR=$(date +%H)
     case " $HORAS_ALTS " in
         *" $HOUR "*)
+            SCHEDULE_FLAGS=""
             echo "[SCHEDULE] Ventana de alts ($HOUR): se procesan todos los pares."
             ;;
         *)
-            SCHEDULE_FLAGS="--symbols BTCUSDT"
             echo "[SCHEDULE] Fuera de ventana de alts ($HOUR): solo BTCUSDT."
             ;;
     esac
+else
+    echo "[SCHEDULE] Ejecución manual: solo BTCUSDT."
+fi
+
+# Descarga + Gemini siempre limita la ingesta a BTCUSDT, incluso en horas de
+# alts o en ejecuciones manuales (sin INVOCATION_ID).
+if [ "$FORZAR_BTC_GEMINI" -eq 1 ]; then
+    SCHEDULE_FLAGS="--symbols BTCUSDT"
+    echo "[SCHEDULE] Descarga + Gemini: se fuerza solo BTCUSDT (sin alts)."
 fi
 
 # 4. Verificación de sintaxis
@@ -127,9 +152,21 @@ echo "[RUN] Ejecutando orquestador maestro${SCHEDULE_FLAGS:+ con flags: $SCHEDUL
 "$VENV_DIR/bin/python3" "$MAIN_SCRIPT" $SCHEDULE_FLAGS $GEMINI_FLAGS
 
 EXIT_CODE=$?
-if [ $EXIT_CODE -eq 0 ]; then
-    echo "[FIN] Proceso terminado con éxito."
-else
-    echo "[ERROR] Falló con código $EXIT_CODE."
-    exit $EXIT_CODE
-fi
+case "$EXIT_CODE" in
+    0)
+        echo "[FIN] Descarga completada (sin Gemini)."
+        exit 0
+        ;;
+    20)
+        echo "[FIN] Descarga + Gemini completados."
+        exit 0
+        ;;
+    21)
+        echo "[WARN] Descarga completada; Gemini no se ejecutó."
+        exit 0
+        ;;
+    *)
+        echo "[ERROR] Falló con código $EXIT_CODE."
+        exit $EXIT_CODE
+        ;;
+esac

@@ -7,6 +7,7 @@ import time
 from dataclasses import dataclass
 
 import config_00 as cfg
+import entrada_03 as entrada
 import pantalla_02 as pantalla
 from log_00 import logger_gemini
 
@@ -74,28 +75,67 @@ def _listar_ventanas() -> list[Ventana]:
 
 
 def _elegir_ventana(ventanas: list[Ventana]) -> Ventana | None:
+    """Devuelve solo la ventana que ya muestra Gemini; nunca otra página."""
     for ventana in ventanas:
         if cfg.TITULO_GEMINI in ventana.titulo.lower():
             return ventana
-    return ventanas[0] if ventanas else None
+    return None
+
+
+def _activar_menu_inicio() -> None:
+    """Da foco al Whisker Menu para que la búsqueda reciba el teclado."""
+    try:
+        resultado = _ejecutar(["wmctrl", "-l"])
+    except FileNotFoundError as exc:
+        LOGGER.error("wmctrl no está instalado; no se puede activar el menú Inicio.")
+        raise ErrorNavegador("wmctrl no está instalado.") from exc
+
+    for linea in resultado.stdout.splitlines():
+        if cfg.TITULO_MENU_INICIO not in linea:
+            continue
+        partes = linea.split(maxsplit=1)
+        if not partes:
+            continue
+        ventana_id = partes[0]
+        activacion = _ejecutar(["wmctrl", "-i", "-a", ventana_id])
+        if activacion.returncode == 0:
+            LOGGER.debug("Menú Inicio activado: %s", ventana_id)
+            return
+        LOGGER.error(
+            "No se pudo activar el menú Inicio %s: código=%s stderr=%s",
+            ventana_id,
+            activacion.returncode,
+            activacion.stderr.strip() or "(sin salida)",
+        )
+        break
+    raise ErrorNavegador(
+        "No apareció el menú Inicio de XFCE tras pulsar el botón de Inicio."
+    )
 
 
 def _lanzar_chrome() -> None:
-    comando = [cfg.NAVEGADOR, "--no-first-run", "--no-default-browser-check"]
+    """Abre Chrome desde Inicio: clic, escribe 'chrome' y pulsa Enter."""
+    LOGGER.info("Abriendo Chrome desde el botón de Inicio de XFCE.")
     try:
-        proceso = subprocess.Popen(
-            comando,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
+        entrada.clic(*cfg.CLICK_INICIO)
+        time.sleep(cfg.ESPERA_MENU_INICIO_S)
+        _activar_menu_inicio()
+        # El menú puede conservar una búsqueda anterior.
+        entrada.hotkey("ctrl", "a")
+        entrada.tecla("backspace")
+        entrada.escribir(
+            cfg.BUSQUEDA_CHROME, intervalo=cfg.INTERVALO_TECLADO_S
         )
-    except FileNotFoundError as exc:
-        LOGGER.error("Ejecutable de Chrome no encontrado: %s", cfg.NAVEGADOR)
+        time.sleep(cfg.ESPERA_BUSQUEDA_INICIO_S)
+        entrada.tecla("enter")
+    except entrada.ErrorEntrada as exc:
+        LOGGER.error("No se pudo ejecutar la secuencia de Inicio: %s", exc)
         raise ErrorNavegador(
-            f"No se encontró el ejecutable {cfg.NAVEGADOR}. "
-            "Instala Google Chrome o ajusta NAVEGADOR en config_00.py."
+            "PyAutoGUI no pudo pulsar Inicio o escribir la búsqueda de Chrome."
         ) from exc
-    LOGGER.info("Chrome lanzado (pid=%s): %s", proceso.pid, " ".join(comando))
+    LOGGER.info(
+        "Secuencia enviada: Inicio -> %s -> Enter.", cfg.BUSQUEDA_CHROME
+    )
 
 
 def _activar(ventana: Ventana) -> None:
@@ -297,46 +337,45 @@ def ventanas_chrome() -> list[Ventana]:
         return []
 
 
+def listar_ventanas_chrome() -> list[Ventana]:
+    """Como `ventanas_chrome`, pero propaga errores del listado."""
+    return _listar_ventanas()
+
+
 def cerrar_ventana(
     ventana: Ventana, espera_s: float = cfg.ESPERA_CIERRE_CHROME_S
 ) -> bool:
-    """Cierra la ventana con WM_DELETE_WINDOW y confirma que desapareció."""
+    """Cierra la ventana con Ctrl+W y confirma que desapareció.
+
+    Ctrl+W cierra una pestaña por pulsación; si la ventana tiene varias, se
+    repite hasta que la ventana desaparece. Así el cierre no depende de
+    `windowclose` ni de `wmctrl -c`.
+    """
     inicio = time.perf_counter()
-    try:
-        resultado = _ejecutar(["xdotool", "windowclose", ventana.id_hex])
-    except FileNotFoundError:
-        LOGGER.warning("xdotool no está instalado; se intenta con wmctrl.")
-        try:
-            resultado = _ejecutar(["wmctrl", "-ic", ventana.id_hex])
-        except FileNotFoundError:
-            LOGGER.error(
-                "Ni xdotool ni wmctrl están disponibles; no se cierra la ventana."
-            )
-            return False
-
-    if resultado.returncode != 0:
-        LOGGER.warning(
-            "Cierre de la ventana %s devolvió código %s: %s",
-            ventana.id_hex,
-            resultado.returncode,
-            resultado.stderr.strip() or "(sin salida)",
-        )
-
     limite = time.monotonic() + espera_s
     while time.monotonic() < limite:
         try:
             if _ventana_por_id(ventana.id_hex) is None:
                 LOGGER.info(
-                    "Ventana %s cerrada en %.2f s.",
+                    "Ventana %s cerrada con Ctrl+W en %.2f s.",
                     ventana.id_hex,
                     time.perf_counter() - inicio,
                 )
                 return True
-        except ErrorNavegador:
+            _activar(ventana)
+            entrada.hotkey("ctrl", "w")
+        except (ErrorNavegador, entrada.ErrorEntrada) as exc:
+            LOGGER.error(
+                "No se pudo enviar Ctrl+W a la ventana %s: %s",
+                ventana.id_hex,
+                exc,
+            )
             return False
         time.sleep(cfg.INTERVALO_SONDEO_S)
     LOGGER.error(
-        "La ventana %s sigue abierta tras %.1f s.", ventana.id_hex, espera_s
+        "La ventana %s sigue abierta tras %.1f s de Ctrl+W.",
+        ventana.id_hex,
+        espera_s,
     )
     return False
 
@@ -369,7 +408,10 @@ def abrir_o_enfocar_chrome() -> Ventana:
 
     ventana = _elegir_ventana(_listar_ventanas())
     if ventana is None:
-        LOGGER.info("No hay ventana de Chrome abierta; se lanzará una nueva.")
+        LOGGER.info(
+            "No hay una ventana de Gemini disponible; se abrirá Chrome "
+            "desde el botón de Inicio."
+        )
         _lanzar_chrome()
         limite = time.monotonic() + cfg.ESPERA_ARRANQUE_S
         sondeos = 0
@@ -379,7 +421,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
             ventana = _elegir_ventana(_listar_ventanas())
             if ventana is not None:
                 LOGGER.info(
-                    "Ventana de Chrome detectada tras %d sondeo(s) y %.2fs: "
+                    "Ventana de Gemini detectada tras %d sondeo(s) y %.2fs: "
                     "%s — %s",
                     sondeos,
                     time.perf_counter() - inicio,
@@ -389,14 +431,16 @@ def abrir_o_enfocar_chrome() -> Ventana:
                 break
         if ventana is None:
             LOGGER.error(
-                "Chrome no abrió ventana en %.1fs.", cfg.ESPERA_ARRANQUE_S
+                "Chrome no abrió una ventana de Gemini en %.1fs.",
+                cfg.ESPERA_ARRANQUE_S,
             )
             raise ErrorNavegador(
-                f"Chrome no abrió una ventana en {cfg.ESPERA_ARRANQUE_S:.0f}s."
+                "Chrome no abrió una ventana de Gemini en "
+                f"{cfg.ESPERA_ARRANQUE_S:.0f}s."
             )
     else:
         LOGGER.info(
-            "Ventana de Chrome existente reutilizada: %s — %s",
+            "Ventana de Gemini existente reutilizada: %s — %s",
             ventana.id_hex,
             ventana.titulo or "(sin título)",
         )
@@ -408,7 +452,7 @@ def abrir_o_enfocar_chrome() -> Ventana:
     LOGGER.info(
         "Chrome listo: ventana=%s titulo=%s duracion_s=%.2f.",
         ventana.id_hex,
-        ventana.titulo or "(sin título)",
+        ventana.titulo,
         time.perf_counter() - inicio,
     )
     return ventana

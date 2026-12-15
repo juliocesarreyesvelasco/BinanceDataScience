@@ -3,7 +3,7 @@
 Se ejecuta después de adjuntar el snapshot 5m:
 1. Clic en el campo de texto del composer.
 2. Escritura simulada del prompt.
-3. Verificación por OCR de que el texto quedó escrito.
+3. Captura de paso (sin validar el contenido por OCR).
 4. Enter para enviar.
 5. Confirmación: el composer queda vacío y sin adjunto.
 """
@@ -18,6 +18,7 @@ import entrada_03 as entrada
 import navegador_01 as navegador
 import ocr_06 as ocr
 import pantalla_02 as pantalla
+import alertas_07 as alertas
 from log_00 import logger_gemini
 
 LOGGER = logger_gemini("prompt")
@@ -48,28 +49,6 @@ def _contiene_fragmento(imagen, caja, fragmento: str) -> bool:
     return any(objetivo in ocr.normalizar(linea.texto) for linea in lineas)
 
 
-def _confirmar_escritura(texto: str) -> None:
-    imagen = pantalla.capturar_pantalla()
-    if _contiene_fragmento(
-        imagen, cfg.REGION_TEXTO_COMPOSER, cfg.FRAGMENTO_VERIFICACION_PROMPT
-    ):
-        LOGGER.info("Texto del prompt verificado en el composer.")
-        return
-    # Reintento único: el primer OCR puede fallar si el composer aún se está
-    # reacomodando.
-    time.sleep(cfg.INTERVALO_OCR_S)
-    imagen = pantalla.capturar_pantalla()
-    if _contiene_fragmento(
-        imagen, cfg.REGION_TEXTO_COMPOSER, cfg.FRAGMENTO_VERIFICACION_PROMPT
-    ):
-        LOGGER.info("Texto del prompt verificado en el composer (reintento).")
-        return
-    raise ErrorPrompt(
-        "El prompt no se detectó por OCR en el composer; no se pulsa Enter "
-        f"(caracteres esperados={len(texto)})."
-    )
-
-
 def _confirmar_envio() -> int:
     limite = time.monotonic() + cfg.ESPERA_ENVIO_S
     intentos = 0
@@ -90,6 +69,11 @@ def _confirmar_envio() -> int:
             LOGGER.info(
                 "Envío confirmado: composer vacío y sin adjunto (intentos=%d).",
                 intentos,
+            )
+            alertas.notificar_paso(
+                imagen,
+                "Prompt enviado",
+                "Gemini está procesando la respuesta",
             )
             return intentos
         ultimo_estado = (
@@ -116,10 +100,15 @@ def escribir_y_enviar(ventana: navegador.Ventana, texto: str) -> ResultadoEnvio:
         "Escribiendo prompt en el composer: caracteres=%d.", len(texto)
     )
     entrada.escribir(texto, intervalo=cfg.INTERVALO_TECLADO_PROMPT_S)
-    time.sleep(cfg.INTERVALO_OCR_S)
-    _confirmar_escritura(texto)
 
-    LOGGER.info("Pulsando Enter para enviar el prompt.")
+    # El contenido no se valida por OCR: una lectura parcial puede bloquear un
+    # prompt correctamente escrito. Tras la captura de evidencia se pulsa Enter.
+    LOGGER.info("Prompt escrito; capturando el paso y pulsando Enter.")
+    alertas.notificar_paso(
+        pantalla.capturar_pantalla(),
+        "Prompt escrito",
+        f"Caracteres: {len(texto)} · enviando con Enter",
+    )
     entrada.tecla("enter")
     intentos = _confirmar_envio()
 

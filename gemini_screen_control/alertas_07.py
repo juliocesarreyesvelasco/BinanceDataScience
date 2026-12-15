@@ -8,6 +8,8 @@ solo se informa el código HTTP y el resultado de la API.
 from __future__ import annotations
 
 import os
+import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -21,6 +23,7 @@ from log_00 import logger_gemini
 LOGGER = logger_gemini("alertas")
 
 LOG_DIR = cfg.PROJECT_ROOT / "logs"
+PASOS_DIR = LOG_DIR / "gemini_pasos"
 TIMEOUT_TELEGRAM_S = 25.0
 
 
@@ -44,7 +47,9 @@ def guardar_captura_error(imagen: Image.Image, etiqueta: str = "") -> Path:
     return ruta
 
 
-def enviar_foto_telegram(ruta: Path, mensaje: str) -> bool:
+def enviar_foto_telegram(
+    ruta: Path, mensaje: str, timeout_s: float = TIMEOUT_TELEGRAM_S
+) -> bool:
     token, chat = _credenciales_telegram()
     if not token or not chat:
         LOGGER.error(
@@ -61,7 +66,7 @@ def enviar_foto_telegram(ruta: Path, mensaje: str) -> bool:
                 url,
                 data={"chat_id": chat, "caption": mensaje[:1000]},
                 files={"photo": archivo},
-                timeout=TIMEOUT_TELEGRAM_S,
+                timeout=timeout_s,
             )
     except Exception as exc:
         # No se registra str(exc): puede incluir la URL con el token.
@@ -74,11 +79,40 @@ def enviar_foto_telegram(ruta: Path, mensaje: str) -> bool:
     except ValueError:
         ok = False
     LOGGER.info(
-        "Alerta Telegram %s (http=%d).",
+        "Foto Telegram %s (http=%d).",
         "enviada" if ok else "rechazada",
         respuesta.status_code,
     )
     return ok
+
+
+def _slug(texto: str) -> str:
+    limpio = re.sub(r"[^a-zA-Z0-9_-]+", "_", texto.lower()).strip("_")
+    return limpio[:50] or "paso"
+
+
+def notificar_paso(imagen: Image.Image, paso: str, detalle: str = "") -> bool:
+    """Guarda una captura del hito y la envía a Telegram sin detener el flujo."""
+    if not cfg.CAPTURAS_PASOS_ACTIVAS:
+        return False
+    try:
+        PASOS_DIR.mkdir(parents=True, exist_ok=True)
+        ruta = PASOS_DIR / (
+            f"{datetime.now():%Y%m%d_%H%M%S_%f}_{_slug(paso)}.png"
+        )
+        imagen.save(ruta)
+        caption = f"📷 {paso}"
+        if detalle:
+            caption += f"\n{detalle}"
+        LOGGER.debug("Captura de paso guardada: %s", ruta)
+        enviado = enviar_foto_telegram(
+            ruta, caption, timeout_s=cfg.TIMEOUT_TELEGRAM_PASOS_S
+        )
+        time.sleep(cfg.PAUSA_ENTRE_CAPTURAS_S)
+        return enviado
+    except Exception:
+        LOGGER.exception("No se pudo guardar o enviar la captura del paso.")
+        return False
 
 
 def _dividir_bloques(texto: str, limite: int = cfg.LIMITE_TELEGRAM) -> list[str]:
@@ -152,6 +186,80 @@ def enviar_texto_telegram(texto: str) -> bool:
             return False
         enviados += 1
     return enviados == len(bloques)
+
+
+def enviar_bullets_telegram(bullets: list[str]) -> bool:
+    """Envía cada bullet como un mensaje independiente y legible."""
+    token, chat = _credenciales_telegram()
+    if not token or not chat:
+        LOGGER.error(
+            "Bullets Telegram no enviados: falta %s o un chat (%s).",
+            cfg.VARIABLE_TELEGRAM_TOKEN,
+            "/".join(cfg.VARIABLES_TELEGRAM_CHAT),
+        )
+        return False
+
+    limpios = [bullet.strip() for bullet in bullets if bullet.strip()]
+    if not limpios:
+        LOGGER.error("Bullets Telegram no enviados: la respuesta no tiene texto.")
+        return False
+
+    LOGGER.info("Enviando respuesta a Telegram: bullets=%d.", len(limpios))
+    enviados = 0
+    for indice, bullet in enumerate(limpios, 1):
+        bloques = _dividir_bloques(bullet, cfg.LIMITE_TELEGRAM - 4)
+        for bloque in bloques:
+            if not _enviar_mensaje(chat, token, f"• {bloque}"):
+                LOGGER.error(
+                    "Envío de bullets interrumpido en %d/%d.",
+                    indice,
+                    len(limpios),
+                )
+                return False
+            enviados += 1
+    return enviados > 0
+
+
+def enviar_documento_telegram(ruta: Path, caption: str = "") -> bool:
+    """Envía un archivo por sendDocument, sin comprimir (p. ej. imagen.png)."""
+    token, chat = _credenciales_telegram()
+    if not token or not chat:
+        LOGGER.error(
+            "Documento Telegram no enviado: falta %s o un chat (%s).",
+            cfg.VARIABLE_TELEGRAM_TOKEN,
+            "/".join(cfg.VARIABLES_TELEGRAM_CHAT),
+        )
+        return False
+    if not ruta.is_file():
+        LOGGER.error("Documento Telegram no enviado: no existe el archivo.")
+        return False
+
+    url = f"https://api.telegram.org/bot{token}/sendDocument"
+    try:
+        with ruta.open("rb") as archivo:
+            respuesta = requests.post(
+                url,
+                data={"chat_id": chat, "caption": caption[:1024]},
+                files={"document": (ruta.name, archivo, "application/octet-stream")},
+                timeout=60.0,
+            )
+    except Exception as exc:
+        # No se registra str(exc): puede incluir la URL con el token.
+        LOGGER.error("Documento Telegram falló por %s.", type(exc).__name__)
+        return False
+
+    ok = False
+    try:
+        ok = respuesta.status_code == 200 and bool(respuesta.json().get("ok"))
+    except ValueError:
+        ok = False
+    LOGGER.info(
+        "Documento Telegram %s (http=%d, archivo=%s).",
+        "enviado" if ok else "rechazado",
+        respuesta.status_code,
+        ruta.name,
+    )
+    return ok
 
 
 def notificar_resultado(mensaje: str) -> bool:

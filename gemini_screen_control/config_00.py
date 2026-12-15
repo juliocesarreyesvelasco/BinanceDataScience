@@ -48,6 +48,15 @@ TOLERANCIA_BBOX_ICONO = 4
 CLICK_EXPANDIR_PANEL = (20, 100)
 CLICK_COLAPSAR_PANEL = (286, 109)
 
+# Apertura de Chrome desde el menú Inicio de XFCE (Whisker Menu).
+# El panel está abajo a la izquierda; el icono de Inicio ocupa el primer
+# plugin. Tras abrirlo se activa el menú, se escribe "chrome" y se pulsa Enter.
+CLICK_INICIO = (16, 1063)
+TITULO_MENU_INICIO = "Whisker Menu"
+BUSQUEDA_CHROME = "chrome"
+ESPERA_MENU_INICIO_S = 1.0
+ESPERA_BUSQUEDA_INICIO_S = 1.0
+
 UMBRAL_PIXELES_ICONO = 60
 UMBRAL_STDDEV_PANEL = 15.0
 
@@ -121,6 +130,7 @@ COLOR_FILA_SELECCIONADA = (84, 153, 190)
 TOLERANCIA_COLOR_SELECCION = 32
 UMBRAL_PIXELES_SELECCION = 1500
 
+ESPERA_CONVERSACION_LISTA_S = 4.0
 ESPERA_CUADERNO_S = 2.0
 ESPERA_MENU_MAX_S = 4.0
 ESPERA_DIALOGO_S = 10.0
@@ -131,9 +141,18 @@ INTERVALO_OCR_S = 0.5
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
 
+# Respaldo local de cada respuesta copiada de Gemini.
+RESPUESTAS_DIR = PROJECT_ROOT / "hola_deepseek"
+
 # Alertas de error por Telegram (mismos nombres que usa telegram_control).
 VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
 VARIABLES_TELEGRAM_CHAT = ("TELEGRAM_GEMINI_CHAT_ID", "TELEGRAM_CONTROL_CHAT_ID")
+
+# Capturas de progreso enviadas a Telegram en los hitos del flujo. No se
+# capturan pasos de autenticación para no exponer datos de la cuenta.
+CAPTURAS_PASOS_ACTIVAS = True
+PAUSA_ENTRE_CAPTURAS_S = 0.3
+TIMEOUT_TELEGRAM_PASOS_S = 10.0
 
 # --- Envío del prompt tras adjuntar el snapshot ---
 CLICK_COMPOSER = (900, 905)
@@ -158,7 +177,7 @@ ALTO_MINIMO_MIC = 16
 
 INTERVALO_PROCESO_S = 2.0
 LECTURAS_MIC_CONSECUTIVAS = 2
-ESPERA_RESPUESTA_S = 480.0
+ESPERA_RESPUESTA_S = 540.0
 MAX_LECTURAS_DESCONOCIDAS = 10
 
 # Fila de acciones de la respuesta: pulgar arriba/abajo, rehacer, copiar, más.
@@ -169,7 +188,7 @@ MAX_SCROLLS_RESPUESTA = 12
 PASO_SCROLL_RESPUESTA = -600
 PUNTO_SCROLL = (1100, 600)
 ESPERA_SCROLL_S = 0.6
-ESPERA_CIERRE_CHROME_S = 6.0
+ESPERA_CIERRE_CHROME_S = 15.0
 
 # Validación del texto copiado contra el OCR de la respuesta visible.
 REGION_TEXTO_RESPUESTA = (650, 300, 1560, 840)
@@ -180,6 +199,31 @@ LONGITUD_MINIMA_TOKEN = 7
 TOKENS_VALIDACION_MINIMOS = 2
 
 LIMITE_TELEGRAM = 4000
+
+# --- Postprocesamiento de la respuesta copiada ---
+# Alerta textual que Gemini debe añadir cuando el prompt no le da datos
+# suficientes para completar el análisis.
+ALERTA_COMPLETITUD = (
+    "NOTA IMPORTANTE, EL ACTUAL PROMT ESTA LIMITADO EN SU RESPUESTA, "
+    "SE REQUIERE MAYOR INTERACCION."
+)
+
+# El código Python de la respuesta se ejecuta aislado con bubblewrap para
+# regenerar la gráfica. Sin red, sin acceso al proyecto y con límites de
+# recursos. El CSV de la corrida se copia a la carpeta temporal de trabajo.
+EJECUTABLE_BWRAP = "bwrap"
+DIRECTORIO_TEMPORAL = Path("/tmp/opencode")
+TIMEOUT_GRAFICOS_S = 90.0
+CPU_GRAFICOS_S = 75
+MEMORIA_MAXIMA_GRAFICOS_MB = 4096
+TAMANO_MAXIMO_ARCHIVO_GRAFICO_MB = 200
+MAX_PROCESOS_GRAFICOS = 4096
+MAX_ARCHIVOS_ABIERTOS_GRAFICOS = 128
+MAX_PIXELES_GRAFICA = 40_000_000
+MIN_ANCHO_GRAFICA = 320
+MIN_ALTO_GRAFICA = 200
+GRAFICOS_DIR = PROJECT_ROOT / "logs" / "graficos"
+NOMBRE_IMAGEN_GRAFICA = "imagen.png"
 
 EXIT_OK = 0
 EXIT_ENTORNO = 1
@@ -192,3 +236,4 @@ EXIT_CUADERNO = 7
 EXIT_OCR = 8
 EXIT_PROMPT = 9
 EXIT_RESPUESTA = 10
+EXIT_CIERRE_CHROME = 11
