@@ -28,10 +28,10 @@ PREFIJOS_SNAPSHOT = {
     "BTCUSDT": "Bitcoin",
 }
 SIMBOLOS_EXPORTACION = list(PREFIJOS_SNAPSHOT)
-TIMEFRAMES_POR_DEFECTO = ["5m", "15m", "12h"]
+TIMEFRAMES_POR_DEFECTO = ["5m", "12h"]
 MINUTOS_POR_TF = {"5m": 5, "15m": 15, "12h": 720}
-# 5m: 768 filas; 15m: 1152 filas; 12h: 56 filas.
-FILAS_POR_TF = {"5m": 768, "15m": 1152, "12h": 56}
+# 5m: 288 filas (24 horas); 15m: 1152 filas; 12h: 56 filas.
+FILAS_POR_TF = {"5m": 288, "15m": 1152, "12h": 56}
 
 COLUMNAS_COMPACTAS = [
     "fecha_local", "open", "high", "low", "close", "volume", "quote_asset_volume",

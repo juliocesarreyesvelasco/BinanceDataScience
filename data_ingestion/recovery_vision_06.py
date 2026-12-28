@@ -1,16 +1,13 @@
 """Descarga manual de Klines históricas desde Binance Vision."""
 import argparse
 import io
-import logging
 import zipfile
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 import pandas as pd
 import requests
 from dateutil.relativedelta import relativedelta
 
-import core_storage_04 as storage
 from log_config_00 import PIPELINE_LOG, configurar_logger
 
 COLUMNAS_KLINES = [
@@ -19,11 +16,8 @@ COLUMNAS_KLINES = [
     "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume", "ignore"
 ]
 
-BASE_DIR = Path(__file__).resolve().parent.parent
-DATA_DIR_POR_DEFECTO = BASE_DIR / "outputs" / "data"
 
-
-def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: datetime, out_dir: Path, logger):
+def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: datetime, logger):
     current_date = start_date
     dataframes = []
 
@@ -54,20 +48,21 @@ def descargar_zips_vision(symbol: str, tf: str, start_date: datetime, end_date: 
     if not dataframes:
         return 0
 
-    df_master = pd.concat(dataframes, ignore_index=True)
-    if df_master.shape[1] == 12:
-        df_master.columns = COLUMNAS_KLINES
+    df_klines = pd.concat(dataframes, ignore_index=True)
+    if df_klines.shape[1] == 12:
+        df_klines.columns = COLUMNAS_KLINES
 
-    df_master["open_time_ms"] = pd.to_numeric(df_master["open_time_ms"], errors="coerce")
-    df_master.dropna(subset=["open_time_ms"], inplace=True)
-    df_master["open_time_ms"] = df_master["open_time_ms"].astype("int64")
-    df_master.drop_duplicates(subset=["open_time_ms"], keep="last", inplace=True)
-    df_master.sort_values("open_time_ms", inplace=True)
+    df_klines["open_time_ms"] = pd.to_numeric(df_klines["open_time_ms"], errors="coerce")
+    df_klines.dropna(subset=["open_time_ms"], inplace=True)
+    df_klines["open_time_ms"] = df_klines["open_time_ms"].astype("int64")
+    df_klines.drop_duplicates(subset=["open_time_ms"], keep="last", inplace=True)
+    df_klines.sort_values("open_time_ms", inplace=True)
 
-    archivo_csv = out_dir / f"binance_vision_klines_{tf}.csv"
-    storage.escribir_csv(df_master, archivo_csv)
-    logger.info(f"[binance_vision] Archivo consolidado guardado: {archivo_csv.name} ({len(df_master)} filas)")
-    return len(df_master)
+    logger.info(
+        "[binance_vision] %s %s: %d filas procesadas solo en memoria (sin archivos intermedios).",
+        symbol, tf, len(df_klines),
+    )
+    return len(df_klines)
 
 
 def main():
@@ -75,7 +70,6 @@ def main():
     parser.add_argument("--symbols", nargs="+", default=["BNBUSDT", "BTCUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "ZECUSDT"])
     parser.add_argument("--timeframes", nargs="+", default=["15m", "12h"])
     parser.add_argument("--years", type=int, default=3)
-    parser.add_argument("--data-dir", type=Path, default=DATA_DIR_POR_DEFECTO)
     parser.add_argument("--pause", type=float, default=0.0, help="Segundos de pausa entre símbolos/timeframes")
     args = parser.parse_args()
 
@@ -85,11 +79,9 @@ def main():
     fecha_inicio = ahora_utc - timedelta(days=365 * args.years)
 
     for symbol in args.symbols:
-        out_dir = args.data_dir / symbol.lower() / "raw" / "binance_vision"
-        out_dir.mkdir(parents=True, exist_ok=True)
         for tf in args.timeframes:
             logger.info(f"=== {symbol} {tf}: {fecha_inicio.date()} -> {ahora_utc.date()} ===")
-            descargar_zips_vision(symbol, tf, fecha_inicio, ahora_utc, out_dir, logger)
+            descargar_zips_vision(symbol, tf, fecha_inicio, ahora_utc, logger)
             if args.pause:
                 import time
                 time.sleep(args.pause)

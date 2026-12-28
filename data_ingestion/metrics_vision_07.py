@@ -2,8 +2,9 @@
 
 Los endpoints `/futures/data/*` solo conservan los últimos 30 días. Binance sí
 publica archivos diarios de métricas (granularidad 5m) en data.binance.vision.
-Este módulo los descarga, los mapea al esquema de `sentimiento_<tf>_master.csv`
-y rellena únicamente el hueco anterior al primer dato acumulado por la API.
+Este módulo los descarga en memoria, los mapea a las columnas de sentimiento del
+dataset consolidado y rellena únicamente el hueco anterior al primer dato
+acumulado por la API, reescribiendo el dataset de forma atómica.
 
 Reparto de fuentes (importante):
 
@@ -42,6 +43,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+import core_storage_04 as storage
 import data_consolidator_03 as consolidator
 from log_config_00 import PIPELINE_LOG, configurar_logger
 
@@ -55,25 +57,31 @@ URL_METRICAS = (
     "{symbol}/{symbol}-metrics-{fecha}.zip"
 )
 
-# Columnas del CSV de Vision -> columnas del maestro de sentimiento.
-# `sum_taker_long_short_vol_ratio` se parsea pero NO se usa para el maestro:
-# su alineación temporal no es estable entre periodos (ver docstring).
+# Columnas del CSV de Vision -> columnas del dataset consolidado.
+# `sum_taker_long_short_vol_ratio` se ignora a propósito: el taker se
+# reconstruye desde las velas del dataset (ver docstring).
 RENOMBRES_VISION = {
     "sum_open_interest": "oi_sum_open_interest",
     "sum_open_interest_value": "oi_value_usd",
     "count_long_short_ratio": "global_ls_ratio",
     "count_toptrader_long_short_ratio": "top_accounts_ratio",
     "sum_toptrader_long_short_ratio": "top_positions_ratio",
-    "sum_taker_long_short_vol_ratio": "taker_buy_sell_ratio",
 }
 COLUMNAS_BACKFILL = ["timestamp", *RENOMBRES_VISION.values()]
 
-# Columnas de la vela necesarias para reconstruir el taker.
-COLUMNAS_KLINES_TAKER = ["open_time_ms", "volume", "taker_buy_base_asset_volume"]
-
-# El backfill de 5m produce ~300k filas por símbolo. Se procesa por lotes para
-# acotar el pico de memoria (los diccionarios de métricas son costosos).
-DIAS_POR_LOTE_BACKFILL = 180
+# Columnas del dataset que rellena el backfill histórico de sentimiento.
+COLUMNAS_VISION_DATASET = [
+    "oi_sum_open_interest",
+    "oi_value_usd",
+    "global_ls_ratio",
+    "top_accounts_ratio",
+    "top_positions_ratio",
+]
+COLUMNAS_TAKER_DATASET = [
+    "taker_buy_sell_ratio",
+    "taker_sell_vol",
+    "taker_buy_vol",
+]
 
 LOGGER = logging.getLogger("binance_vision_metrics")
 
@@ -124,92 +132,121 @@ def filtrar_tf(df: pd.DataFrame, tf: str) -> pd.DataFrame:
     return df.loc[df["timestamp"] % intervalo == 0].reset_index(drop=True)
 
 
-def a_metricas_vision(df: pd.DataFrame) -> dict:
-    """Convierte las filas de Vision al esquema que consume el consolidador.
+def _aplicar_backfill_dataset(
+    df_dataset: pd.DataFrame,
+    vision_tf: pd.DataFrame,
+    symbol: str,
+    tf: str,
+    inicio_ms: int,
+    fin_ms: int,
+    logger: logging.Logger,
+) -> int:
+    """Actualiza en memoria las columnas de sentimiento del dataset."""
+    if (
+        df_dataset is None
+        or df_dataset.empty
+        or vision_tf is None
+        or vision_tf.empty
+        or "open_time_ms" not in df_dataset.columns
+        or "timestamp" not in vision_tf.columns
+    ):
+        return 0
 
-    Solo open interest y los tres ratios: el taker se calcula aparte desde las
-    velas con `taker_desde_klines`.
-    """
-    if df is None or df.empty:
-        return {metrica: [] for metrica in consolidator.RENOMBRES_SENTIMIENTO}
+    ventana = vision_tf[
+        ["timestamp", *[c for c in COLUMNAS_VISION_DATASET if c in vision_tf.columns]]
+    ].copy()
+    for columna in COLUMNAS_VISION_DATASET:
+        if columna not in ventana.columns:
+            ventana[columna] = pd.NA
+        ventana[columna] = pd.to_numeric(ventana[columna], errors="coerce")
+    ventana["timestamp"] = pd.to_numeric(ventana["timestamp"], errors="coerce")
+    ventana = ventana.dropna(subset=["timestamp"])
+    ventana["timestamp"] = ventana["timestamp"].astype("int64")
+    ventana = ventana.drop_duplicates(subset=["timestamp"], keep="last")
+    if ventana.empty:
+        return 0
 
-    def _registros(columna: str, campo: str) -> list[dict]:
-        sub = df[["timestamp", columna]].dropna(subset=[columna])
-        return sub.rename(columns={columna: campo}).to_dict("records")
+    tiempos_ds = pd.to_numeric(df_dataset["open_time_ms"], errors="coerce")
+    mask_rango = (tiempos_ds >= int(inicio_ms)) & (tiempos_ds <= int(fin_ms))
+    columnas_kline = [
+        "open_time_ms",
+        "volume",
+        "taker_buy_base_asset_volume",
+    ]
+    klines = df_dataset.loc[mask_rango, [c for c in columnas_kline if c in df_dataset.columns]].copy()
+    klines = klines.rename(columns={"open_time_ms": "timestamp"})
+    for columna in ["volume", "taker_buy_base_asset_volume"]:
+        if columna not in klines.columns:
+            klines[columna] = pd.NA
+        klines[columna] = pd.to_numeric(klines[columna], errors="coerce")
+    klines["timestamp"] = pd.to_numeric(klines["timestamp"], errors="coerce")
+    klines = klines.dropna(subset=["timestamp"])
+    klines["timestamp"] = klines["timestamp"].astype("int64")
 
-    oi = df[["timestamp", "oi_sum_open_interest", "oi_value_usd"]].dropna(
-        subset=["oi_sum_open_interest"]
-    )
-    return {
-        "open_interest": oi.rename(
-            columns={
-                "oi_sum_open_interest": "sumOpenInterest",
-                "oi_value_usd": "sumOpenInterestValue",
-            }
-        ).to_dict("records"),
-        "global_ls": _registros("global_ls_ratio", "longShortRatio"),
-        "top_ls_accounts": _registros("top_accounts_ratio", "longShortRatio"),
-        "top_ls_positions": _registros("top_positions_ratio", "longShortRatio"),
-        "taker_vol": [],
-    }
+    combinado = ventana.merge(klines, on="timestamp", how="inner")
+    if combinado.empty:
+        return 0
 
-
-def taker_desde_klines(archivo: Path, inicio_ms: int, fin_ms: int) -> list[dict]:
-    """Reconstruye el taker de la API a partir de las velas consolidadas.
-
-    `buy` y `sell` son volumen base, igual que `buyVol`/`sellVol` de
-    `takerlongshortRatio`. La suma directa de las velas de un bucket reproduce
-    el agregado de la API para 15m y 12h.
-    """
-    archivo = Path(archivo)
-    if not archivo.exists():
-        return []
-    try:
-        df = pd.read_csv(archivo, usecols=COLUMNAS_KLINES_TAKER)
-    except (pd.errors.EmptyDataError, ValueError):
-        return []
-    if df.empty:
-        return []
-
-    df = df.rename(columns={"open_time_ms": "timestamp"})
-    df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
-    df = df.dropna(subset=["timestamp"])
-    df["timestamp"] = df["timestamp"].astype("int64")
-    df = df.loc[(df["timestamp"] >= int(inicio_ms)) & (df["timestamp"] <= int(fin_ms))]
-    if df.empty:
-        return []
-
-    comprador = pd.to_numeric(df["taker_buy_base_asset_volume"], errors="coerce")
-    total = pd.to_numeric(df["volume"], errors="coerce")
+    comprador = combinado["taker_buy_base_asset_volume"]
+    total = combinado["volume"]
     vendedor = total - comprador
     valido = comprador.notna() & vendedor.notna() & (vendedor > 0)
-    salida = pd.DataFrame({
-        "timestamp": df.loc[valido, "timestamp"],
-        "buyVol": comprador.loc[valido],
-        "sellVol": vendedor.loc[valido],
-    })
-    salida["buySellRatio"] = salida["buyVol"] / salida["sellVol"]
-    return salida.to_dict("records")
+    combinado["taker_buy_vol"] = comprador.where(valido)
+    combinado["taker_sell_vol"] = vendedor.where(valido)
+    combinado["taker_buy_sell_ratio"] = (comprador / vendedor).where(valido)
+
+    validos_taker = int(valido.sum())
+    if validos_taker < len(vision_tf):
+        logger.warning(
+            "[vision] %s %s %s -> %s: taker reconstruido en %d de %d filas "
+            "(velas sin volumen o fuera de la rejilla de Vision).",
+            symbol, tf, _fecha_utc(inicio_ms), _fecha_utc(fin_ms),
+            validos_taker, len(vision_tf),
+        )
+
+    columnas_actualizar = [*COLUMNAS_VISION_DATASET, *COLUMNAS_TAKER_DATASET]
+    for columna in columnas_actualizar:
+        if columna not in df_dataset.columns:
+            df_dataset[columna] = pd.NA
+
+    parche = combinado.set_index("timestamp")[columnas_actualizar]
+    tiempos_rango = tiempos_ds.loc[mask_rango]
+    en_parche = tiempos_rango.isin(parche.index).to_numpy()
+    idx_objetivo = df_dataset.index[mask_rango][en_parche]
+    if len(idx_objetivo) == 0:
+        return 0
+
+    tiempos_objetivo = (
+        pd.to_numeric(df_dataset.loc[idx_objetivo, "open_time_ms"], errors="coerce")
+        .astype("int64")
+        .to_numpy()
+    )
+    alineado = parche.reindex(tiempos_objetivo).reset_index(drop=True)
+    for columna in columnas_actualizar:
+        nuevos = pd.to_numeric(alineado[columna], errors="coerce").reset_index(drop=True)
+        actuales = pd.to_numeric(
+            df_dataset.loc[idx_objetivo, columna], errors="coerce"
+        ).reset_index(drop=True)
+        df_dataset.loc[idx_objetivo, columna] = nuevos.where(
+            nuevos.notna(), actuales
+        ).to_numpy()
+
+    subset = df_dataset.loc[idx_objetivo].copy()
+    subset = consolidator.recalcular_derivadas_sentimiento(subset)
+    for columna in consolidator.COLUMNAS_DERIVADAS_SENTIMIENTO:
+        if columna not in df_dataset.columns:
+            df_dataset[columna] = pd.NA
+        df_dataset.loc[idx_objetivo, columna] = subset[columna].to_numpy()
+    return len(idx_objetivo)
 
 
 def descargar_dia(
     symbol: str,
     fecha: date,
-    cache_dir: Path,
     logger: logging.Logger,
     reintentos: int = 3,
     timeout: int = 20,
 ) -> pd.DataFrame:
-    cache_dir = Path(cache_dir)
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    archivo = cache_dir / f"{symbol.upper()}-metrics-{fecha.isoformat()}.zip"
-
-    if archivo.exists():
-        if zipfile.is_zipfile(archivo):
-            return parsear_dia(archivo.read_bytes())
-        logger.warning("[vision] %s %s: caché corrupta, se re-descarga", symbol, fecha)
-        archivo.unlink(missing_ok=True)
-
     espera = 1.0
     for intento in range(1, reintentos + 1):
         try:
@@ -221,10 +258,6 @@ def descargar_dia(
                         symbol, fecha, intento, reintentos,
                     )
                 else:
-                    # Escritura atómica: evita dejar un ZIP truncado en caché.
-                    temporal = archivo.with_name(f".{archivo.name}.tmp")
-                    temporal.write_bytes(res.content)
-                    temporal.replace(archivo)
                     return parsear_dia(res.content)
             elif res.status_code == 404:
                 logger.debug("[vision] %s %s: sin archivo (404)", symbol, fecha)
@@ -259,16 +292,6 @@ def _dias_entre(desde: date, hasta: date) -> list[date]:
     return [desde + timedelta(days=i) for i in range((hasta - desde).days + 1)]
 
 
-def _lotes(inicio_ms: int, fin_ms: int, dias: int = DIAS_POR_LOTE_BACKFILL):
-    """Parte [inicio, fin] en tramos contiguos de `dias` (el último, recortado)."""
-    paso = dias * 86_400_000
-    cursor = int(inicio_ms)
-    while cursor <= int(fin_ms):
-        fin = min(cursor + paso - 1, int(fin_ms))
-        yield cursor, fin
-        cursor = fin + 1
-
-
 def _primer_open_time(archivo: Path):
     if not archivo.exists():
         return None
@@ -281,6 +304,39 @@ def _primer_open_time(archivo: Path):
     return int(fila["open_time_ms"].iloc[0])
 
 
+def _primer_sentimiento(archivo: Path):
+    """Primer timestamp con algún dato de sentimiento en el dataset."""
+    if not archivo.exists():
+        return None
+    try:
+        df = pd.read_csv(
+            archivo,
+            usecols=lambda columna: (
+                columna == "open_time_ms"
+                or columna in consolidator.COLUMNAS_SENTIMIENTO_DATASET
+            ),
+        )
+    except (pd.errors.EmptyDataError, ValueError):
+        return None
+    if df.empty or "open_time_ms" not in df.columns:
+        return None
+    columnas = [
+        columna for columna in consolidator.COLUMNAS_SENTIMIENTO_DATASET
+        if columna in df.columns
+    ]
+    if not columnas:
+        return None
+    presentes = df[columnas].notna().any(axis=1)
+    if not presentes.any():
+        return None
+    tiempos = pd.to_numeric(
+        df.loc[presentes, "open_time_ms"], errors="coerce"
+    ).dropna()
+    if tiempos.empty:
+        return None
+    return int(tiempos.min())
+
+
 def planificar(
     symbol: str,
     timeframes: list[str],
@@ -288,18 +344,19 @@ def planificar(
     desde: date | None,
     hasta: date | None,
 ) -> dict[str, tuple[int, int]]:
-    """Calcula, por timeframe, el hueco [inicio, fin] que falta en el maestro."""
+    """Calcula, por timeframe, el hueco de sentimiento anterior al dataset."""
     planes: dict[str, tuple[int, int]] = {}
     for tf in timeframes:
-        master = consolidator.cargar_master_sentimiento(out_dir, tf)
-        inicio = _primer_open_time(out_dir / f"dataset_analisis_{tf}.csv")
+        archivo = out_dir / f"dataset_analisis_{tf}.csv"
+        inicio = _primer_open_time(archivo)
         if inicio is None:
             if desde is None:
                 continue
             inicio = _ms_utc(desde)
 
-        if not master.empty:
-            fin = int(master["timestamp"].min()) - consolidator.INTERVALO_MS[tf]
+        primer_sentimiento = _primer_sentimiento(archivo)
+        if primer_sentimiento is not None:
+            fin = primer_sentimiento - consolidator.INTERVALO_MS[tf]
         elif hasta is not None:
             fin = _ms_utc(hasta + timedelta(days=1)) - 1
         else:
@@ -318,7 +375,6 @@ def backfill_symbol(
     symbol: str,
     timeframes: list[str],
     data_dir: Path,
-    cache_dir: Path,
     logger: logging.Logger,
     desde: date | None = None,
     hasta: date | None = None,
@@ -329,11 +385,10 @@ def backfill_symbol(
     symbol = symbol.upper()
     out_dir = Path(data_dir) / symbol.lower() / "consolidado"
     out_dir.mkdir(parents=True, exist_ok=True)
-    cache_dir = Path(cache_dir)
     planes = planificar(symbol, timeframes, out_dir, desde, hasta)
 
     if not planes:
-        logger.info("[vision] %s: nada que rellenar; el maestro ya cubre el dataset.", symbol)
+        logger.info("[vision] %s: nada que rellenar; el dataset ya cubre el sentimiento.", symbol)
         return {}
 
     inicio_ms = min(inicio for inicio, _ in planes.values())
@@ -352,7 +407,7 @@ def backfill_symbol(
     resultados: dict[date, pd.DataFrame] = {}
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         futuros = {
-            pool.submit(descargar_dia, symbol, dia, cache_dir, logger): dia
+            pool.submit(descargar_dia, symbol, dia, logger): dia
             for dia in dias
         }
         for completadas, futuro in enumerate(as_completed(futuros), 1):
@@ -377,7 +432,6 @@ def backfill_symbol(
     df_vision = df_vision.drop_duplicates(subset=["timestamp"], keep="last")
     logger.debug("[vision] %s: %d filas 5m únicas.", symbol, len(df_vision))
 
-    fecha_procesamiento = datetime.now(consolidator.ZONA_HORARIA).isoformat(timespec="seconds")
     resumen: dict[str, int] = {}
     for tf, (inicio, fin) in planes.items():
         columnas_tf = filtrar_tf(df_vision, tf)
@@ -388,61 +442,36 @@ def backfill_symbol(
             logger.debug("[vision] %s %s: sin filas en el hueco.", symbol, tf)
             continue
 
-        archivo_klines = out_dir / f"dataset_analisis_{tf}.csv"
-        df_old = consolidator.cargar_master_sentimiento(out_dir, tf)
-        total = 0
-        for lote_inicio, lote_fin in _lotes(inicio, fin):
-            sub = columnas_tf.loc[
-                (columnas_tf["timestamp"] >= lote_inicio)
-                & (columnas_tf["timestamp"] <= lote_fin)
-            ]
-            if sub.empty:
-                continue
-
-            metricas = a_metricas_vision(sub)
-            taker = taker_desde_klines(archivo_klines, lote_inicio, lote_fin)
-            # Vision puede tener huecos (p. ej. 2024-02-16). El taker no debe
-            # crear filas nuevas: solo rellena timestamps que Vision sí publicó.
-            timestamps_vision = set(int(x) for x in sub["timestamp"])
-            metricas["taker_vol"] = [
-                fila for fila in taker if int(fila["timestamp"]) in timestamps_vision
-            ]
-            if len(metricas["taker_vol"]) < len(sub):
-                logger.warning(
-                    "[vision] %s %s %s: taker reconstruido en %d de %d filas "
-                    "(velas sin volumen o fuera de la rejilla de Vision).",
-                    symbol, tf, _fecha_utc(lote_inicio),
-                    len(metricas["taker_vol"]), len(sub),
-                )
-            df_old, stats = consolidator.actualizar_master_sentimiento(
-                symbol, tf, metricas, out_dir, logger, fecha_procesamiento,
-                df_old=df_old, origen="binance_vision",
+        archivo_dataset = out_dir / f"dataset_analisis_{tf}.csv"
+        df_dataset = consolidator.cargar_estado_klines(archivo_dataset)
+        if df_dataset.empty:
+            logger.warning(
+                "[vision] %s %s: el dataset no existe o está vacío; se omite.",
+                symbol, tf,
             )
-            if stats.get("written"):
-                # Se crea en cuanto cambia el maestro (no al final del bucle):
-                # si el proceso muere después, la próxima corrida del ETL aún
-                # reconstruye el dataset y propaga estos datos históricos.
-                marcador = out_dir / f".reconstruir_dataset_{tf}"
-                if not marcador.exists():
-                    marcador.touch()
-                    logger.info(
-                        "[vision] %s %s: marcador %s creado; la próxima corrida del ETL "
-                        "reconstruirá el dataset completo.",
-                        symbol, tf, marcador.name,
-                    )
-            total += len(sub)
-            logger.debug(
-                "[vision] %s %s %s -> %s: +%d filas (incorporadas=%d actualizadas=%d) | total maestro: %d",
-                symbol, tf, _fecha_utc(lote_inicio), _fecha_utc(lote_fin),
-                len(sub), stats.get("nuevos_reales", 0), stats.get("actualizados", 0),
-                len(df_old),
-            )
+            continue
 
-        resumen[tf] = total
-        logger.info(
-            "[vision] %s %s: backfill completo (%d filas) | maestro final: %d filas",
-            symbol, tf, total, len(df_old),
+        aplicadas = _aplicar_backfill_dataset(
+            df_dataset,
+            columnas_tf,
+            symbol,
+            tf,
+            inicio,
+            fin,
+            logger,
         )
+        if aplicadas == 0:
+            logger.debug("[vision] %s %s: ninguna fila del dataset coincidió.", symbol, tf)
+            resumen[tf] = 0
+            continue
+
+        storage.escribir_csv(df_dataset, archivo_dataset)
+        resumen[tf] = aplicadas
+        logger.info(
+            "[vision] %s %s: backfill aplicado en %d fila(s) | dataset actualizado: %d filas",
+            symbol, tf, aplicadas, len(df_dataset),
+        )
+        del df_dataset
 
     return resumen
 
@@ -454,10 +483,8 @@ def main() -> None:
     parser.add_argument("--desde", type=date.fromisoformat, default=None,
                         help="Fecha mínima a descargar (YYYY-MM-DD). Por defecto, inicio del dataset.")
     parser.add_argument("--hasta", type=date.fromisoformat, default=None,
-                        help="Fecha máxima a descargar (YYYY-MM-DD). Por defecto, inicio del maestro.")
+                        help="Fecha máxima a descargar (YYYY-MM-DD). Por defecto, inicio del sentimiento en el dataset.")
     parser.add_argument("--data-dir", type=Path, default=DATA_DIR_POR_DEFECTO)
-    parser.add_argument("--cache-dir", type=Path, default=None,
-                        help="Caché de ZIPs. Por defecto: outputs/data/<símbolo>/raw/binance_vision/metrics")
     parser.add_argument("--workers", type=int, default=6)
     parser.add_argument("--pausa", type=float, default=0.0)
     parser.add_argument("--dry-run", action="store_true",
@@ -467,12 +494,10 @@ def main() -> None:
     global LOGGER
     LOGGER = configurar_logger("binance_vision_metrics", PIPELINE_LOG)
     for symbol in args.symbols:
-        cache = args.cache_dir or (Path(args.data_dir) / symbol.lower() / "raw" / "binance_vision" / "metrics")
         resumen = backfill_symbol(
             symbol,
             args.timeframes,
             data_dir=args.data_dir,
-            cache_dir=cache,
             logger=LOGGER,
             desde=args.desde,
             hasta=args.hasta,

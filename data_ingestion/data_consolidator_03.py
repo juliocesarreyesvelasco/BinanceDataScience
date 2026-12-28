@@ -45,7 +45,7 @@ COLUMNAS_DERIVADAS_SENTIMIENTO = [
     "global_ls_log", "top_accounts_log", "top_positions_log", "concentracion",
 ]
 
-COLUMNAS_SENTIMIENTO_MASTER = [
+COLUMNAS_SENTIMIENTO_ESTADO = [
     "symbol", "fecha_utc", "fecha_local", "oi_sum_open_interest", "oi_value_usd", "oi_cmc_circulating_supply",
     "timestamp", "global_ls_long_account", "global_ls_ratio", "global_ls_short_account",
     "top_accounts_long_account", "top_accounts_ratio", "top_accounts_short_account",
@@ -53,7 +53,7 @@ COLUMNAS_SENTIMIENTO_MASTER = [
     "taker_buy_sell_ratio", "taker_sell_vol", "taker_buy_vol", "origen_datos", "fecha_procesamiento",
 ]
 
-COLUMNAS_FUNDING_MASTER = [
+COLUMNAS_FUNDING = [
     "symbol", "fecha_utc", "fecha_local", "fundingTime", "fundingRate",
     "markPrice", "rateType", "origen_datos", "fecha_procesamiento",
 ]
@@ -109,7 +109,7 @@ def normalizar_klines(datos: list) -> pd.DataFrame:
     df = df.sort_values("open_time_ms").reset_index(drop=True)
     return df.reindex(columns=COLUMNAS_KLINES)
 
-def cargar_estado_klines(archivo: Path, conservar_todas: bool = False) -> pd.DataFrame:
+def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
     if not archivo.exists():
         return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
     df = _leer_csv(archivo)
@@ -118,18 +118,16 @@ def cargar_estado_klines(archivo: Path, conservar_todas: bool = False) -> pd.Dat
     df = _coerce_klines(df)
     df = df.drop_duplicates(subset=["open_time_ms"], keep="last")
     df = df.sort_values("open_time_ms").reset_index(drop=True)
-    if conservar_todas:
-        # La reconstrucción por cola necesita la historia completa (sentimiento,
-        # funding y derivadas) para no perderla al reescribir el dataset.
-        # PyArrow interpreta `fecha_local` con offset como UTC; se restaura la
-        # zona local para que al reescribir no se pierda el offset original.
-        if "fecha_local" in df.columns:
-            df["fecha_local"] = (
-                pd.to_datetime(df["fecha_local"], utc=True, errors="coerce")
-                .dt.tz_convert(ZONA_HORARIA)
-            )
-        return df
-    return df.reindex(columns=COLUMNAS_KLINES_ESTADO)
+    # La reconstrucción por cola necesita la historia completa (sentimiento,
+    # funding y derivadas) para no perderla al reescribir el dataset.
+    # PyArrow interpreta `fecha_local` con offset como UTC; se restaura la
+    # zona local para que al reescribir no se pierda el offset original.
+    if "fecha_local" in df.columns:
+        df["fecha_local"] = (
+            pd.to_datetime(df["fecha_local"], utc=True, errors="coerce")
+            .dt.tz_convert(ZONA_HORARIA)
+        )
+    return df
 
 def detectar_huecos(df: pd.DataFrame, tf: str) -> list[tuple[int, int]]:
     intervalo = INTERVALO_MS.get(tf)
@@ -252,12 +250,12 @@ def _truncar_a_segundo(serie_ms: pd.Series) -> pd.Series:
     return (pd.to_numeric(serie_ms, errors="coerce").astype("int64") // 1000) * 1000
 
 
-def _normalizar_funding(symbol: str, datos: list, fecha_procesamiento: str) -> pd.DataFrame:
+def normalizar_funding(symbol: str, datos: list, fecha_procesamiento: str) -> pd.DataFrame:
     if not datos:
-        return pd.DataFrame(columns=COLUMNAS_FUNDING_MASTER)
+        return pd.DataFrame(columns=COLUMNAS_FUNDING)
     df = pd.DataFrame(datos)
     if "fundingTime" not in df.columns:
-        return pd.DataFrame(columns=COLUMNAS_FUNDING_MASTER)
+        return pd.DataFrame(columns=COLUMNAS_FUNDING)
     df["fundingTime"] = pd.to_numeric(df["fundingTime"], errors="coerce")
     df = df.dropna(subset=["fundingTime"])
     df["fundingTime"] = _truncar_a_segundo(df["fundingTime"])
@@ -273,64 +271,34 @@ def _normalizar_funding(symbol: str, datos: list, fecha_procesamiento: str) -> p
         df["rateType"] = None
     df["origen_datos"] = "api_funding"
     df["fecha_procesamiento"] = fecha_procesamiento
-    return df.reindex(columns=COLUMNAS_FUNDING_MASTER)
+    return df.reindex(columns=COLUMNAS_FUNDING)
 
-def cargar_funding_master(out_dir: Path) -> pd.DataFrame:
-    archivo = out_dir / "funding_rates_master.csv"
-    if not archivo.exists():
-        return pd.DataFrame(columns=COLUMNAS_FUNDING_MASTER)
-    df = _leer_csv(archivo)
-    if "fundingTime" not in df.columns:
-        return pd.DataFrame(columns=COLUMNAS_FUNDING_MASTER)
-    df["fundingTime"] = pd.to_numeric(df["fundingTime"], errors="coerce")
-    df = df.dropna(subset=["fundingTime"])
-    df["fundingTime"] = _truncar_a_segundo(df["fundingTime"])
-    df = df.drop_duplicates(subset=["fundingTime"], keep="last")
-    df = df.sort_values("fundingTime").reset_index(drop=True)
-    return df.reindex(columns=COLUMNAS_FUNDING_MASTER)
+def sentimiento_desde_dataset(df_dataset: pd.DataFrame) -> pd.DataFrame:
+    """Reconstruye el estado de sentimiento usando solo el dataset en memoria."""
+    columnas = ["timestamp", *COLUMNAS_SENTIMIENTO_DATASET]
+    if (
+        df_dataset is None
+        or df_dataset.empty
+        or "open_time_ms" not in df_dataset.columns
+    ):
+        return pd.DataFrame(columns=columnas)
 
-def actualizar_master_funding(
-    symbol: str,
-    nuevos: list,
-    out_dir: Path,
-    logger,
-    fecha_procesamiento: str,
-    df_old: pd.DataFrame = None,
-) -> pd.DataFrame:
-    archivo = out_dir / "funding_rates_master.csv"
-    if df_old is None:
-        df_old = cargar_funding_master(out_dir)
-    df_new = _normalizar_funding(symbol, nuevos, fecha_procesamiento)
-    if df_new.empty:
-        return df_old
-        
-    # OPTIMIZACIÓN: Fusión Inteligente
-    if not df_old.empty:
-        max_ts = df_old["fundingTime"].max()
-        df_new = df_new[df_new["fundingTime"] > max_ts]
-        
-    if df_new.empty:
-        return df_old
-        
-    df_final = pd.concat([df_old, df_new], ignore_index=True) if not df_old.empty else df_new
-    df_final = df_final.reindex(columns=COLUMNAS_FUNDING_MASTER)
-    storage.escribir_csv(df_final, archivo)
-    logger.debug(f"[funding] {symbol}: +{len(df_new)} nuevos. Total: {len(df_final)} filas.")
-    return df_final
-
-def cargar_master_sentimiento(out_dir: Path, tf: str) -> pd.DataFrame:
-    archivo = out_dir / f"sentimiento_{tf}_master.csv"
-    if not archivo.exists():
-        return pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_MASTER)
-    df = _leer_csv(archivo)
-    if df.empty or "timestamp" not in df.columns:
-        return pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_MASTER)
+    disponibles = [
+        columna for columna in COLUMNAS_SENTIMIENTO_DATASET
+        if columna in df_dataset.columns
+    ]
+    df = df_dataset[["open_time_ms", *disponibles]].copy()
+    df = df.rename(columns={"open_time_ms": "timestamp"})
     df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
     df = df.dropna(subset=["timestamp"])
     df["timestamp"] = df["timestamp"].astype("int64")
+    for columna in COLUMNAS_SENTIMIENTO_DATASET:
+        if columna not in df.columns:
+            df[columna] = pd.NA
+        df[columna] = pd.to_numeric(df[columna], errors="coerce")
     df = df.drop_duplicates(subset=["timestamp"], keep="last")
     df = df.sort_values("timestamp").reset_index(drop=True)
-    return df.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
+    return df.reindex(columns=columnas)
 
 def _normalizar_metricas_sentimiento(metricas: dict) -> pd.DataFrame:
     df_sent = pd.DataFrame()
@@ -356,9 +324,9 @@ def _normalizar_metricas_sentimiento(metricas: dict) -> pd.DataFrame:
     df_sent = df_sent.drop_duplicates(subset=["timestamp"], keep="last")
     return df_sent.sort_values("timestamp").reset_index(drop=True)
 
-def _preparar_master_sentimiento(df: pd.DataFrame, symbol: str, fecha_procesamiento: str) -> pd.DataFrame:
+def _preparar_sentimiento_estado(df: pd.DataFrame, symbol: str, fecha_procesamiento: str) -> pd.DataFrame:
     if df is None or df.empty:
-        return pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_MASTER)
+        return pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_ESTADO)
     df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
     df = df.dropna(subset=["timestamp"])
     df["timestamp"] = df["timestamp"].astype("int64")
@@ -374,41 +342,54 @@ def _preparar_master_sentimiento(df: pd.DataFrame, symbol: str, fecha_procesamie
         df["origen_datos"] = "api_sentimiento"
     if "fecha_procesamiento" not in df.columns:
         df["fecha_procesamiento"] = fecha_procesamiento
-    return df.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
+    return df.reindex(columns=COLUMNAS_SENTIMIENTO_ESTADO)
 
-def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir: Path, logger, fecha_procesamiento: str, df_old: pd.DataFrame = None, origen: str = "api_sentimiento"):
-    archivo = out_dir / f"sentimiento_{tf}_master.csv"
-    if df_old is None:
-        df_old = cargar_master_sentimiento(out_dir, tf)
-    
+def fusionar_sentimiento_en_memoria(
+    symbol: str,
+    metricas: dict,
+    df_old: pd.DataFrame,
+    fecha_procesamiento: str,
+):
+    """Fusiona sentimiento en memoria y devuelve el estado y estadísticas.
+
+    No escribe archivos: el dataset consolidado es la única persistencia.
+    """
     df_new = _normalizar_metricas_sentimiento(metricas)
-    
+
     if df_new.empty:
-        df_final = _preparar_master_sentimiento(df_old, symbol, fecha_procesamiento) if not df_old.empty else pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_MASTER)
-        return df_final, {"nuevos_reales": 0, "actualizados": 0, "total": len(df_final), "written": False}
+        df_final = (
+            _preparar_sentimiento_estado(df_old.copy(), symbol, fecha_procesamiento)
+            if df_old is not None and not df_old.empty
+            else pd.DataFrame(columns=COLUMNAS_SENTIMIENTO_ESTADO)
+        )
+        return df_final, {
+            "nuevos_reales": 0,
+            "actualizados": 0,
+            "total": len(df_final),
+            "cambios": False,
+        }
 
     df_new["symbol"] = symbol.upper()
     df_new["fecha_utc"] = pd.to_datetime(df_new["timestamp"], unit="ms")
     df_new["fecha_local"] = _fecha_local_desde_ms(df_new["timestamp"])
-    df_new["origen_datos"] = origen
+    df_new["origen_datos"] = "api_sentimiento"
     df_new["fecha_procesamiento"] = fecha_procesamiento
-    df_new = df_new.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
+    df_new = df_new.reindex(columns=COLUMNAS_SENTIMIENTO_ESTADO)
 
-    # OPTIMIZACIÓN: Fusión Inteligente para rendimiento O(1)
-    nuevos_df = df_new.iloc[0:0]
-    if df_old.empty:
+    if df_old is None or df_old.empty:
         df_final = df_new
         nuevos_reales = len(df_new)
         actualizados = 0
     else:
-        df_old = _preparar_master_sentimiento(df_old, symbol, fecha_procesamiento)
+        df_old = _preparar_sentimiento_estado(
+            df_old.copy(), symbol, fecha_procesamiento
+        )
         previos = set(int(x) for x in df_old["timestamp"].unique())
         llegada = set(int(x) for x in df_new["timestamp"].unique())
         nuevos_reales = len(llegada - previos)
 
         columnas_datos = [c for c in COLUMNAS_SENTIMIENTO_DATASET if c in df_new.columns]
         en_previos = df_new["timestamp"].isin(previos)
-        nuevos_df = df_new.loc[~en_previos]
         actualizados = 0
         if columnas_datos and en_previos.any():
             # Solo cuenta como actualización si el dato nuevo aporta un valor
@@ -436,35 +417,14 @@ def actualizar_master_sentimiento(symbol: str, tf: str, metricas: dict, out_dir:
             df_final = pd.concat([df_old, df_new], ignore_index=True, sort=False)
             df_final = df_final.sort_values("timestamp", kind="stable")
             df_final = df_final.groupby("timestamp", as_index=False, sort=True).last()
-            df_final = df_final.reindex(columns=COLUMNAS_SENTIMIENTO_MASTER)
+            df_final = df_final.reindex(columns=COLUMNAS_SENTIMIENTO_ESTADO)
 
-    stats = {"nuevos_reales": nuevos_reales, "actualizados": actualizados, "total": len(df_final), "written": False}
-    if nuevos_reales > 0 or actualizados > 0:
-        # Camino rápido: si todo lo nuevo cae después del último timestamp,
-        # se añade al final sin reescribir los años de historia del maestro.
-        nuevos_al_final = (
-            not df_old.empty
-            and actualizados == 0
-            and not nuevos_df.empty
-            and int(nuevos_df["timestamp"].min()) > int(df_old["timestamp"].max())
-        )
-        if nuevos_al_final:
-            try:
-                storage.agregar_csv(nuevos_df.sort_values("timestamp"), archivo)
-                stats["append"] = True
-            except (OSError, ValueError) as exc:
-                logger.warning(
-                    f"[sentimiento] {symbol} {tf}: append falló ({exc}); se reescribe el maestro."
-                )
-                storage.escribir_csv(df_final, archivo)
-        else:
-            storage.escribir_csv(df_final, archivo)
-        stats["written"] = True
-        logger.debug(
-            f"[sentimiento] {symbol} {tf}: +{nuevos_reales} nuevos, "
-            f"{actualizados} actualizados, {len(df_final)} filas "
-            f"({'append' if stats.get('append') else 'reescritura'})."
-        )
+    stats = {
+        "nuevos_reales": nuevos_reales,
+        "actualizados": actualizados,
+        "total": len(df_final),
+        "cambios": bool(nuevos_reales > 0 or actualizados > 0),
+    }
     return df_final, stats
 
 def _log_odds(largo, corto) -> pd.Series:
@@ -474,6 +434,28 @@ def _log_odds(largo, corto) -> pd.Series:
     with np.errstate(divide="ignore", invalid="ignore"):
         valores = np.log(l / c)
     return pd.Series(valores, index=l.index).replace([np.inf, -np.inf], np.nan)
+
+
+def recalcular_derivadas_sentimiento(df: pd.DataFrame) -> pd.DataFrame:
+    """Recalcula log-odds y concentración a partir de las columnas de sentimiento."""
+    ratios_log = {
+        "global_ls": "global_ls_ratio",
+        "top_accounts": "top_accounts_ratio",
+        "top_positions": "top_positions_ratio",
+    }
+    for prefijo, columna_ratio in ratios_log.items():
+        largo, corto = f"{prefijo}_long_account", f"{prefijo}_short_account"
+        log = pd.Series(np.nan, index=df.index)
+        if largo in df.columns and corto in df.columns:
+            log = _log_odds(df[largo], df[corto])
+        if columna_ratio in df.columns:
+            ratios = pd.to_numeric(df[columna_ratio], errors="coerce")
+            log = log.fillna(np.log(ratios.where(ratios > 0)))
+        df[f"{prefijo}_log"] = log
+    # Concentración: amplitud (cuentas) menos tamaño (nocional).
+    if "top_accounts_log" in df.columns and "top_positions_log" in df.columns:
+        df["concentracion"] = df["top_accounts_log"] - df["top_positions_log"]
+    return df
 
 
 def construir_dataset(symbol: str, df_klines: pd.DataFrame, df_sent: pd.DataFrame, df_fund: pd.DataFrame, fecha_procesamiento: str) -> pd.DataFrame:
@@ -509,23 +491,7 @@ def construir_dataset(symbol: str, df_klines: pd.DataFrame, df_sent: pd.DataFram
     # El backfill de Binance Vision solo trae el ratio (sin conteos long/short),
     # así que si faltan las cuentas se usa log(ratio), que es matemáticamente
     # equivalente a log(long/short).
-    ratios_log = {
-        "global_ls": "global_ls_ratio",
-        "top_accounts": "top_accounts_ratio",
-        "top_positions": "top_positions_ratio",
-    }
-    for prefijo, columna_ratio in ratios_log.items():
-        largo, corto = f"{prefijo}_long_account", f"{prefijo}_short_account"
-        log = pd.Series(np.nan, index=df.index)
-        if largo in df.columns and corto in df.columns:
-            log = _log_odds(df[largo], df[corto])
-        if columna_ratio in df.columns:
-            ratios = pd.to_numeric(df[columna_ratio], errors="coerce")
-            log = log.fillna(np.log(ratios.where(ratios > 0)))
-        df[f"{prefijo}_log"] = log
-    # Concentración: amplitud (cuentas) menos tamaño (nocional).
-    if "top_accounts_log" in df.columns and "top_positions_log" in df.columns:
-        df["concentracion"] = df["top_accounts_log"] - df["top_positions_log"]
+    df = recalcular_derivadas_sentimiento(df)
 
     if df_fund is not None and not df_fund.empty and "fundingTime" in df_fund.columns:
         df_f = df_fund[["fundingTime", "fundingRate"]].dropna().sort_values("fundingTime")

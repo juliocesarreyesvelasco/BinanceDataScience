@@ -1,123 +1,49 @@
 # Arquitectura Maestra y Backlog Jerárquico — Sistema Q-DSS (`TradingBitcoin`)
 
-> **Jerarquía del documento:** `Actor / Módulo` $\rightarrow$ `Funcionalidad [ID]` $\rightarrow$ `Tarea Atomizada (ID-TX)`  
-> **Activo Objetivo:** `BTCUSDT` (`1m` y `5m` ejecución táctica | `15m`/`30m` y `12h` contexto estructural)
-
----
 
 ## 1. Desglose Maestro por Actor, Funcionalidad y Tarea
+
 
 ### Actor 0.A: Infraestructura, Costos y Conexiones (`Base Operativa`)
 
 * **`[INF-01]` Configurar OpenCode con Amazon Ergo 1.0 en AWS Bedrock como entorno local de desarrollo utilizando los $100 USD de crédito.**
-  * `INF-01-T1:` Respalda cualquier configuración previa en `~/.config/opencode/opencode.json.bak` y elimina proveedores antiguos.
-  * `INF-01-T2:` Genera una API Key de larga duración dentro del proyecto dedicado en AWS Bedrock y expórtala como `AWS_BEARER_TOKEN_BEDROCK` en `~/.bashrc`.
-  * `INF-01-T3:` Configura `~/.config/opencode/opencode.json` apuntando exclusivamente a `bedrock-runtime/global.amazon.ergo-1.0` y valida respuesta en terminal.
-
-* **`[INF-02]` Restringir las llamadas de Python hacia AWS Bedrock (Claude Sonnet 5.5) a eventos puntuales: anomalías estructurales, `Abogado del Diablo` y auditoría post-trade en `Memoria`.**
-  * `INF-02-T1:` Crea el módulo `bedrock_client.py` utilizando la API unificada `Converse` de AWS Bedrock para invocar a Claude Sonnet 5.5.
-  * `INF-02-T2:` Implementa un contador local de tokens de entrada/salida y costo estimado por llamada en `logs/bedrock_usage.csv` para vigilar el saldo de $100 USD.
-  * `INF-02-T3:` Establece un *circuit breaker* de presupuesto diario de tokens para impedir bucles accidentales hacia el LLM.
-
-* **`[INF-03]` Ejecutar limpieza, indicadores, deltas y analogías históricas en Python determinista local, sin llamadas recurrentes al LLM cada 5 minutos.**
-  * `INF-03-T1:` Estructura el paquete local `quant_engine/` separando estrictamente cálculo numérico (`pandas`/`numpy`) de la capa de síntesis con IA.
-  * `INF-03-T2:` Garantiza que todos los procesos de monitoreo periódico (`1m`, `5m`, `30m`, `12h`) corran 100% en CPU local sin dependencia de Bedrock.
 
 * **`[INF-04]` Centralizar alertas, imágenes PNG, comandos bajo demanda y notas de voz en el bot de Telegram.**
-  * `INF-04-T1:` Implementa el servicio asíncrono de Telegram con soporte para envío de tarjetas Markdown, imágenes PNG y documentos PDF.
-  * `INF-04-T2:` Habilita comandos bajo demanda (`/estado`, `/panorama`, `/riesgo`, `/pausa`) y el receptor automático de notas de voz `.ogg`.
 
 * **`[INF-05]` Conectar API Key Read-Only de Binance Futures para detectar apertura manual de posiciones, monitorear operaciones vivas y registrar cierres sin permisos de ejecución.**
-  * `INF-05-T1:` Configura `BINANCE_READONLY_KEY` y `BINANCE_READONLY_SECRET` en `.env`.
-  * `INF-05-T2:` Crea un validador de seguridad al arranque que consulte los permisos de la clave y aborte si detecta permisos de trading o retiro habilitados.
 
----
 
 ### Actor 0.B: Motor de Datos y Panorama Visual (`Ingesta`)
 
-* **`[DAT-01]` Mantener el análisis de noticias macro discrecionales fuera del sistema bajo criterio directo del trader.**
-  * `DAT-01-T1:` Excluye cualquier scraper de noticias, RSS o lectura de redes sociales del pipeline de datos.
-  * `DAT-01-T2:` Habilita un campo opcional de texto/voz manual en Telegram por si el trader desea etiquetar una narrativa macro del día en la bitácora.
-
-* **`[DAT-02]` Enfocar la operativa actual en `BTCUSDT`, descargando `klines` de `1m` y `5m` para entradas de *scalping*, y de `30m` y `12h` para contexto estructural.**
-  * `DAT-02-T1:` Ajusta el orquestador para priorizar `BTCUSDT` sin romper la compatibilidad de almacenamiento existente.
-  * `DAT-02-T2:` Adapta `fetcher_02.py` para descargar velas de `30m` (contexto) y `1m` (bajo demanda cuando el `Centinela Activo` esté despierto) sin alterar los maestros históricos de `5m`, `15m` y `12h`.
-
 * **`[DAT-03]` Conservar la ingesta de microestructura y sentimiento (18 columnas) en `15m` y `5m`.**
-  * `DAT-03-T1:` Mantiene intacta la proyección limpia de 18 columnas en `outputs/btcusdt/` excluyendo velas en formación o sin datos `taker`.
 
 * **`[DAT-04]` Calcular en cada corte `oi_btc`, `taker_sell_quote`, `delta_usd`, `taker_buy_pct`, `ticket_promedio_usd`, correlación $\rho(P, R_w)$ y clasificación de las 4 fases (*Acumulación, Markup, Distribución, Purga*).**
-  * `DAT-04-T1:` Implementa el cálculo vectorizado de `oi_btc = oi_value_usd / close`, `taker_sell_quote`, `delta_usd`, `taker_buy_pct` y `ticket_promedio_usd = quote_asset_volume / number_of_trades`.
-  * `DAT-04-T2:` Calcula la correlación móvil de Pearson $\rho(P, R_w)$ entre precio y `top_positions_ratio` junto con las tasas de cambio $\Delta$.
-  * `DAT-04-T3:` Programa el clasificador determinista de las 4 fases del ciclo institucional (*Fase 1 Acumulación, Fase 2 Markup, Fase 3 Distribución, Fase 4 Purga*).
 
 * **`[DAT-05]` Utilizar Bandas de Bollinger en `30m` y `12h` como zonas clave de referencia estructural y enviar capturas PNG automáticas a Telegram.**
-  * `DAT-05-T1:` Calcula Bandas de Bollinger estándar (`periodo=20, std=2`) extrayendo banda superior, media, inferior, ancho `BBW` y ubicación porcentual `%B` en `30m` y `12h`.
-  * `DAT-05-T2:` Crea el generador gráfico base (`mplfinance`/`matplotlib`) para renderizar velas y Bandas de Bollinger en archivos PNG ligeros sin requerir entorno X11.
 
----
 
 ### Módulo 1: `Médico` (*Watchdog* de Integridad y Reloj)
 
 * **`[MED-01]` Auditar en segundo plano sincronización de reloj NTP, continuidad de velas, ausencia de datos congelados, latencia de WebSockets y límites HTTP de Binance, pausando alertas si detecta corrupción de datos.**
-  * `MED-01-T1:` Verifica al inicio y cada 15 minutos el desfase del reloj local contra `/fapi/v1/time` y lanza alerta si supera `500 ms`.
-  * `MED-01-T2:` Escanea los snapshots entrantes buscando saltos de `timestamp`, valores `NaN` en volumen *taker* o precios `close` idénticos consecutivos por congelamiento.
-  * `MED-01-T3:` Registra las cabeceras `X-MBX-USED-WEIGHT` de Binance y la latencia del WebSocket, activando enfriamiento preventivo antes de provocar un bloqueo HTTP `418`/`429`.
-  * `MED-01-T4:` Congela automáticamente la emisión de tarjetas Pre-Trade y notifica a Telegram si falla cualquier control de integridad.
 
----
 
 ### Módulo 2: `Calibrador` (Gestor de Deriva de Régimen)
 
 * **`[CAL-01]` Recalcular de forma programada (semanal o mensual) los percentiles móviles de volatilidad, longitud de mechas y *Z-Scores* de actores para adaptar umbrales sin caer en sobreajuste diario.**
-  * `CAL-01-T1:` Programa una rutina semanal que lea las ventanas móviles de los últimos 28 y 90 días de `BTCUSDT` en `5m`, `15m`, `30m` y `12h`.
-  * `CAL-01-T2:` Calcula medias y desviaciones estándar móviles de `top_positions_ratio`, `global_ls_ratio` y `top_accounts_ratio` para actualizar sus umbrales *Z-Score*.
-  * `CAL-01-T3:` Recalcula tablas de percentiles (`P25`, `P50`, `P85`, `P90`) de ancho de Bollinger (`BBW`), `ATR(14)` y longitud porcentual de mechas segmentadas por sesión horaria.
-  * `CAL-01-T4:` Exporta los parámetros vigentes en `config/parametros_calibrados.json` conservando copias versionadas por fecha para auditoría.
 
----
 
 ### Módulo 3: `Watcher` (Contextualizador e Historiador)
 
 * **`[WAT-01]` Identificar hora local, sesión activa (`Asia`, `Londres`, `Solape Londres-NY`, `NY Tarde`, `Fin de Semana`) y ventanas de anuncios de tasas de interés (FOMC/bancos centrales).**
-  * `WAT-01-T1:` Clasifica el timestamp actual (`America/Mexico_City`) en una de las 5 ventanas de liquidez (`Asia`, `Londres`, `Solape Londres-NY`, `NY Tarde`, `Fin de Semana`).
-  * `WAT-01-T2:` Lee el catálogo estático `config/eventos_tasas.json` (exclusivamente decisiones de tasas de interés FOMC/Fed) y activa `MODO_ESCUDO_TASAS` desde 15 minutos antes hasta 30 minutos después del anuncio.
 
-* **`[WAT-02]` Ejecutar el Motor de Analogías Históricas sobre 3 años de datos para hallar los $K$ escenarios pasados más similares y extraer promedios reales de expansión, contracción y mechazos.**
-  * `WAT-02-T1:` Construye el vector normalizado del estado presente (`BBW`, `%B`, `ΔOI_BTC`, diferencial *Z-Score* Ballenas-Retail, Hurst y Sesión activa).
-  * `WAT-02-T2:` Busca por distancia estadística sobre el dataset histórico de 3 años los $K$ episodios pasados más similares (ej. top 25 a 100 escenarios gemelos).
-  * `WAT-02-T3:` Calcula qué sucedió en las siguientes 4 a 12 velas de esos $K$ escenarios gemelos: probabilidad de expansión vs. contracción, rango medio en `%`, tasa de continuación y percentil 85 de mechazos.
 
-* **`[WAT-03]` Calcular el Índice de Eficiencia Direccional (Hurst / Kaufman) para clasificar si el mercado opera en tendencia limpia o en rango lateral antes de habilitar rupturas.**
-  * `WAT-03-T1:` Implementa el cálculo del exponente de Hurst y del *Efficiency Ratio* (Kaufman) sobre `30m` y `15m`.
-  * `WAT-03-T2:` Etiqueta el régimen presente como `TENDENCIA_LIMPIA` (favorece rupturas/*Walking the Bands*) o `RANGO_CHOP` (favorece reversión a la media en extremos de Bollinger).
-
-* **`[WAT-04]` Validar estadísticamente en el histórico el impacto de los cortes de *Funding Rate* y el barrido de máximos/mínimos de sesión (`PDH/PDL`, Asia, Londres) antes de activar sus alertas en producción.**
-  * `WAT-04-T1:` Ejecuta un script de prueba estadística sobre 3 años de `5m` midiendo volatilidad y mechazos en `[-15m, +15m]` alrededor de los pagos de *Funding* (02:00, 10:00, 18:00 CDMX); integra la alerta solo si $p < 0.05$.
-  * `WAT-04-T2:` Ejecuta un script estadístico sobre máximos y mínimos de sesiones previas (`PDH/PDL`, Asia y Londres) midiendo frecuencia de barrido (*stop-hunt*) y reversión; activa su trazado operativo solo si demuestra ventaja estadística.
-
----
 
 ### Módulo 4: `Centinela Pasivo` (Estratega Macro/Estructura)
 
-* **`[PAS-01]` Vigilar fases institucionales con Z-Score móvil de 28 días sobre ballenas y retail, junto con la ubicación `%B` de Bollinger en `15m`/`30m` y `12h`.**
-  * `PAS-01-T1:` Evalúa `top_positions_ratio` y `global_ls_ratio` contra los *Z-Scores* móviles del `Calibrador` para determinar acumulación o distribución institucional adaptada al régimen actual.
-  * `PAS-01-T2:` Cruza la fase institucional con la posición `%B` en `12h` y `30m` para definir la dirección permitida (`SOLO_LONG`, `SOLO_SHORT`, `NEUTRAL_ESPERA`).
-
-* **`[PAS-02]` Construir el Perfil Cuadridimensional (Precio, Volumen, Liquidez y Tiempo) agrupando volumen (VPVR) y tiempo de permanencia (conteo de velas/TPO) por nivel de precio para ubicar nodos de congestión y vacíos de desplazamiento rápido.**
-  * `PAS-02-T1:` Discretiza el rango de precios de `30m` y `12h` en *bins* para acumular volumen transado (VPVR) y número de velas estacionadas por nivel (dimensión Tiempo / TPO).
-  * `PAS-02-T2:` Cruza los nodos de Volumen+Tiempo con variaciones de `oi_btc` para etiquetar zonas como `NODO_CONGESTION` (freno/soporte/resistencia) o `VACIO_LIQUIDEZ` (desplazamiento rápido).
-
 * **`[PAS-03]` Evaluar compresión y expansión de Bollinger frente a los escenarios del `Watcher` para encender o apagar al `Centinela Activo` y conmutar la ingesta a `5m`.**
-  * `PAS-03-T1:` Mide `BBW` y su pendiente `ΔBBW` en `30m` y `12h` para detectar compresión extrema (*Squeeze*) o inicio/agotamiento de expansión, contrastándolos con los $K$ escenarios del `Watcher` y el régimen de Hurst.
-  * `PAS-03-T2:` Cambia el estado operativo a `CENTINELA_ACTIVO_ON` y acelera el ciclo de ingesta a cada `5m` cuando se abre una ventana estadísticamente favorable; lo apaga cuando la estructura vuelve a zona muerta.
 
 * **`[PAS-04]` Enviar la postal visual "Anti-Túnel" (`12h` + `30m`) bloqueando entradas contra soporte/resistencia mayor y señalando excepciones por anomalía esfuerzo/volumen (vela amplia sin volumen con riesgo de liquidación).**
-  * `PAS-04-T1:` Bloquea por regla general compras con `%B > 0.90` y ventas en corto con `%B < 0.10` en `30m`/`12h`.
-  * `PAS-04-T2:` Programa el detector Wyckoff de anomalía Esfuerzo vs. Resultado: si el precio ataca una banda exterior con vela de gran rango pero bajo volumen relativo y divergencia de ballenas ($\rho(P, R_w) < -0.5$), activa la etiqueta `EXCEPCION_TRAMPA_LIQUIDACION`.
-  * `PAS-04-T3:` Renderiza y envía a Telegram la postal PNG dual (`12h` izquierda, `30m` derecha) con Bandas de Bollinger, perfil Volumen/Tiempo lateral, curva *Z-Score* de Ballenas y cintillo superior con el veredicto estructural.
 
----
 
 ### Módulo 5: `Centinela Activo` (Ejecutor Táctico y Monitor en Vivo)
 
@@ -196,24 +122,6 @@
   * `SIM-01-T2:` Ejecuta validación *Walk-Forward* fuera de muestra descontando comisiones *taker*, *funding* histórico y *slippage* variable.
   * `SIM-01-T3:` Corre 1,000 permutaciones Monte Carlo sobre la curva de trades simulados para verificar que el *Max Drawdown* del percentil 95 respete tus límites antes de aprobar cambios del `Calibrador`.
 
----
-
-## 2. Mapa de Asignación por Fases de Construcción (Pitch Incremental)
-
-Ordenado de **menor a mayor carga cognitiva y supervisión humana**:
-
-1. **Fase 1 — MVP Cimientos y Circuito Visual (Automatización Base):**
-   * `[INF-01]`, `[INF-03]`, `[INF-04]` (texto/PNG base), `[DAT-01..05]`, `[MED-01]`, `[PAS-04]` (versión inicial con Bollinger `12h`/`30m` y derivadas clave).
-2. **Fase 2 — Ejecución Táctica y Conexión en Vivo (Loop Read-Only):**
-   * `[INF-05]`, `[ACT-01]`, `[ACT-02]` (detección Read-Only), `[ACT-03]`, `[ESC-01]` (SL base + lote por *Max Drawdown*).
-3. **Fase 3 — Escudo Dinámico, Historia y Perfil 4D (Calibración Estadística):**
-   * `[WAT-01..04]`, `[PAS-01..03]`, `[ESC-03]` (costos dinámicos, fondeo, candado diario).
-4. **Fase 4 — Memoria, Psicotrading por Voz y Auditoría PDF (Interacción Humana):**
-   * `[INF-02]`, `[MEM-01..04]` (notas de voz locales, RAG episódico, autopsia diferida MAE/MFE, entrenador Bedrock y PDF imprimible).
-5. **Fase 5 — Madurez Cuantitativa y Laboratorio (Supervisión Estratégica):**
-   * `[CAL-01]`, `[ESC-02]` (Kelly parcial + *Drawdown Damper*), `[ACT-04]` (`Paper Trades`), `[ABD-01]` (`Abogado del Diablo`), `[MEM-01-T2]` (biometría con `librosa`) y `[SIM-01]` (`Simulador` Walk-Forward + Monte Carlo).
-
----
 
 ## 3. Backlog de Exploración Futura (Post-Fase 5)
 

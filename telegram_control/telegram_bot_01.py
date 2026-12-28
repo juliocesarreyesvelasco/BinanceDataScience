@@ -123,7 +123,10 @@ async def _watch_job(mensaje, mode: str) -> None:
             f"tras {duracion}."
         )
 
-    if result.returncode not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK) and result.tail:
+    if (
+        result.returncode not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK)
+        and result.tail
+    ):
         texto += "\n\nÚltimas líneas:\n" + result.tail
 
     texto = texto[:3900]

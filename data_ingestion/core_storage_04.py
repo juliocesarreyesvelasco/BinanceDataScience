@@ -1,50 +1,97 @@
 import os
+import re
+import time
+import uuid
 from pathlib import Path
 
 import pandas as pd
 
+_PATRON_TEMPORAL = re.compile(r"^\..+\.(\d+)\.[0-9a-f]{32}\.tmp$")
 
-def _ruta_temporal(archivo: Path) -> Path:
-    return archivo.with_name(f".{archivo.name}.tmp")
+
+def _crear_temporal(archivo: Path) -> Path:
+    """Reserva un temporal único en el mismo directorio que `archivo`."""
+    nombre = f".{archivo.name}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+    ruta = archivo.with_name(nombre)
+    fd = os.open(ruta, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    os.close(fd)
+    return ruta
+
+
+def _fsync_directorio(directorio: Path) -> None:
+    """Fuerza la persistencia del reemplazo en el directorio (best effort)."""
+    try:
+        fd = os.open(directorio, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _pid_vivo(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def limpiar_temporales_huerfanos(directorio: Path) -> int:
+    """Elimina temporales `.*.tmp` abandonados por procesos muertos o antiguos."""
+    directorio = Path(directorio)
+    if not directorio.is_dir():
+        return 0
+    try:
+        rutas = list(directorio.rglob(".*.tmp"))
+    except OSError:
+        return 0
+    eliminados = 0
+    ahora = time.time()
+    for ruta in rutas:
+        try:
+            if not ruta.is_file():
+                continue
+            coincidencia = _PATRON_TEMPORAL.match(ruta.name)
+            if coincidencia:
+                pid = int(coincidencia.group(1))
+                if _pid_vivo(pid):
+                    continue
+            elif ahora - ruta.stat().st_mtime < 3600:
+                # Nombres antiguos sin PID: solo limpiar si llevan tiempo huérfanos.
+                continue
+            ruta.unlink()
+            eliminados += 1
+        except (OSError, ValueError):
+            continue
+    return eliminados
 
 
 def escribir_csv(df: pd.DataFrame, archivo: Path) -> int:
     """Escribe un CSV de forma atómica y devuelve su tamaño en bytes."""
     archivo = Path(archivo)
     archivo.parent.mkdir(parents=True, exist_ok=True)
-    temporal = _ruta_temporal(archivo)
-    df.to_csv(temporal, index=False)
-    os.replace(temporal, archivo)
+    temporal = _crear_temporal(archivo)
+    try:
+        with open(temporal, "w", encoding="utf-8", newline="") as fh:
+            df.to_csv(fh, index=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporal, archivo)
+        _fsync_directorio(archivo.parent)
+    except BaseException:
+        temporal.unlink(missing_ok=True)
+        raise
     return archivo.stat().st_size
-
-
-def agregar_csv(df: pd.DataFrame, archivo: Path):
-    """Añade filas al final de un CSV sin reescribir el archivo completo.
-
-    Solo es seguro cuando las filas nuevas son posteriores a la última fila
-    existente; el llamador debe garantizarlo. Si el archivo no existe, escribe
-    completo; si la cabecera no coincide, lanza `ValueError` para que el
-    llamador decida (normalmente, reescribir).
-    """
-    archivo = Path(archivo)
-    if df.empty:
-        return
-    if not archivo.exists() or archivo.stat().st_size == 0:
-        escribir_csv(df, archivo)
-        return
-    with open(archivo, "r", encoding="utf-8", newline="") as fh:
-        cabecera = fh.readline().rstrip("\r\n").split(",")
-    if cabecera != [str(c) for c in df.columns]:
-        raise ValueError(f"cabecera incompatible en {archivo.name}")
-    # Si el archivo no termina en salto de línea, la primera fila nueva se
-    # pegaría a la última existente.
-    with open(archivo, "rb") as fh:
-        fh.seek(-1, os.SEEK_END)
-        ultimo = fh.read(1)
-    if ultimo not in (b"\n", b"\r"):
-        with open(archivo, "a", encoding="utf-8", newline="") as fh:
-            fh.write("\n")
-    df.to_csv(archivo, mode="a", header=False, index=False)
 
 
 def reemplazar_cola_csv(
@@ -54,7 +101,8 @@ def reemplazar_cola_csv(
 
     `filas_historia` son las filas de datos que se conservan y `filas_previas`
     el total de filas de datos que tenía el archivo. Devuelve True si pudo
-    truncar y añadir; False si no pudo (el llamador debe reescribir completo).
+    reemplazar la cola de forma atómica; False si no pudo (el llamador debe
+    reescribir completo). Nunca trunca el archivo original en sitio.
     """
     archivo = Path(archivo)
     if df.empty or filas_historia <= 0 or filas_previas < filas_historia:
@@ -94,7 +142,35 @@ def reemplazar_cola_csv(
         if open_time_archivo != int(df["open_time_ms"].iloc[0]):
             return False
 
-    with open(archivo, "r+b") as fh:
-        fh.truncate(offset)
-    df.to_csv(archivo, mode="a", header=False, index=False)
-    return True
+    temporal = _crear_temporal(archivo)
+    try:
+        with open(archivo, "rb") as origen, open(temporal, "wb") as destino:
+            restante = offset
+            while restante > 0:
+                bloque = origen.read(min(1024 * 1024, restante))
+                if not bloque:
+                    raise OSError(
+                        f"{archivo.name} terminó antes del offset esperado"
+                    )
+                destino.write(bloque)
+                restante -= len(bloque)
+            # Garantizar salto antes de añadir la cola si la historia no lo trae.
+            if offset > 0:
+                destino.flush()
+                with open(temporal, "rb") as verificacion:
+                    verificacion.seek(-1, os.SEEK_END)
+                    ultimo = verificacion.read(1)
+                if ultimo not in (b"\n", b"\r"):
+                    destino.write(b"\n")
+            destino.flush()
+            os.fsync(destino.fileno())
+        with open(temporal, "a", encoding="utf-8", newline="") as fh:
+            df.to_csv(fh, header=False, index=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(temporal, archivo)
+        _fsync_directorio(archivo.parent)
+        return True
+    except BaseException:
+        temporal.unlink(missing_ok=True)
+        raise

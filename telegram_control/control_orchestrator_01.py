@@ -15,6 +15,7 @@ import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from logging.handlers import WatchedFileHandler
 from pathlib import Path
 
 CONTROL_DIR = Path(__file__).resolve().parent
@@ -43,9 +44,13 @@ FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 
 def configurar_logging_telegram() -> logging.Logger:
-    """Logger único del bot: logs/telegram.log (raíz del proyecto)."""
+    """Logger único del bot: logs/telegram.log (raíz del proyecto).
+
+    Usa WatchedFileHandler para reabrir el archivo si logs/ se rota o se
+    limpia mientras el bot sigue en ejecución (el inodo cambia de lugar).
+    """
     LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
-    handler = logging.FileHandler(LOG_FILE, encoding="utf-8")
+    handler = WatchedFileHandler(LOG_FILE, encoding="utf-8")
     handler.setFormatter(logging.Formatter(FORMATO_LOG))
     logger = logging.getLogger("telegram_control")
     logger.setLevel(logging.INFO)
@@ -74,6 +79,13 @@ class JobResult:
 class JobManager:
     """Ejecuta como máximo un pipeline a la vez y comparte el lock con el timer."""
 
+    # (archivo, últimas líneas a incluir en el tail de error)
+    LOGS_PIPELINE = (
+        ("orquestador.log", 8),
+        ("gemini.log", 6),
+        ("pipeline.logs", 3),
+    )
+
     def __init__(self, project_root: Path = PROJECT_ROOT):
         self.project_root = project_root
         self.pipeline_python = project_root / "venv" / "bin" / "python"
@@ -86,8 +98,29 @@ class JobManager:
         self._lock_fd: int | None = None
         self._log_fh = None
         self._offset = 0
+        self._pipeline_offsets: dict[str, int] = {}
         self._mode: str | None = None
         self._started_monotonic: float | None = None
+
+    @staticmethod
+    def _tamano_archivo(ruta: Path) -> int:
+        try:
+            return ruta.stat().st_size
+        except OSError:
+            return 0
+
+    @staticmethod
+    def _leer_append(ruta: Path, offset: int) -> str:
+        """Lee en binario lo añadido tras `offset` y lo decodifica."""
+        try:
+            with open(ruta, "rb") as fh:
+                fh.seek(0, os.SEEK_END)
+                tamano = fh.tell()
+                inicio = offset if 0 <= offset <= tamano else 0
+                fh.seek(inicio)
+                return fh.read().decode("utf-8", errors="replace")
+        except OSError:
+            return ""
 
     def _lock_is_held(self) -> bool:
         """True si otro proceso (timer, manual u orfandad) tiene el lock."""
@@ -114,19 +147,23 @@ class JobManager:
         return "Sin ejecución en curso."
 
     def _last_line(self) -> str:
-        try:
-            with open(self.log_file, "rb") as fh:
-                fh.seek(0, os.SEEK_END)
-                size = fh.tell()
-                block = min(size, 4096)
-                fh.seek(size - block)
-                contenido = fh.read().decode("utf-8", errors="replace")
-        except OSError:
-            return "(sin log)"
-        for linea in reversed(contenido.splitlines()):
-            linea = linea.strip()
-            if linea:
-                return linea[:200]
+        candidatos = [
+            self.log_file,
+            *(self.log_file.parent / nombre for nombre, _ in self.LOGS_PIPELINE),
+        ]
+        existentes: list[tuple[float, Path]] = []
+        for ruta in candidatos:
+            try:
+                existentes.append((ruta.stat().st_mtime, ruta))
+            except OSError:
+                continue
+        existentes.sort(key=lambda item: item[0], reverse=True)
+        for _, ruta in existentes:
+            contenido = self._leer_append(ruta, 0)[-4096:]
+            for linea in reversed(contenido.splitlines()):
+                linea = linea.strip()
+                if linea:
+                    return linea[:200]
         return "(sin log)"
 
     async def try_start(self, mode: str) -> StartResult:
@@ -149,8 +186,9 @@ class JobManager:
                 )
                 LOGGER.error("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
                 return StartResult(False, reason)
-            if not self.pipeline_script.exists():
-                reason = f"No existe el orquestador del pipeline: {self.pipeline_script}"
+            script = self.pipeline_script
+            if not script.exists():
+                reason = f"No existe el script del pipeline para '{mode}': {script}"
                 LOGGER.error("[CONTROL] Inicio rechazado (modo=%s): %s", mode, reason)
                 return StartResult(False, reason)
 
@@ -175,7 +213,11 @@ class JobManager:
                 return StartResult(False, reason)
 
             offset = os.fstat(log_fh.fileno()).st_size
-            cmd = [str(self.pipeline_python), str(self.pipeline_script), *MODES[mode]["flags"]]
+            offsets_pipeline = {
+                nombre: self._tamano_archivo(self.log_file.parent / nombre)
+                for nombre, _ in self.LOGS_PIPELINE
+            }
+            cmd = [str(self.pipeline_python), str(script), *MODES[mode]["flags"]]
             LOGGER.info(
                 "[CONTROL] Lanzando pipeline: %s (cwd=%s, lock=%s, log=%s)",
                 " ".join(cmd),
@@ -202,6 +244,7 @@ class JobManager:
             self._lock_fd = lock_fd
             self._log_fh = log_fh
             self._offset = offset
+            self._pipeline_offsets = offsets_pipeline
             self._mode = mode
             self._started_monotonic = time.monotonic()
             LOGGER.info(
@@ -238,13 +281,27 @@ class JobManager:
         return JobResult(returncode, duration, tail)
 
     def _tail(self, offset: int, lines: int = 20) -> str:
-        try:
-            with open(self.log_file, "r", encoding="utf-8", errors="replace") as fh:
-                fh.seek(offset)
-                contenido = fh.read()
-        except OSError:
-            return ""
-        return "\n".join(contenido.splitlines()[-lines:])
+        bloques: list[str] = []
+        salida = self._leer_append(self.log_file, offset)
+        lineas_salida = [
+            linea.strip()
+            for linea in salida.splitlines()
+            if linea.strip() and "[CONTROL]" not in linea
+        ]
+        if lineas_salida:
+            bloques.extend(lineas_salida[-max(lines // 5, 1):])
+        for nombre, cuota in self.LOGS_PIPELINE:
+            ruta = self.log_file.parent / nombre
+            contenido = self._leer_append(
+                ruta, self._pipeline_offsets.get(nombre, 0)
+            )
+            lineas_log = [
+                linea.strip() for linea in contenido.splitlines() if linea.strip()
+            ]
+            if lineas_log:
+                bloques.append(f"--- {nombre} ---")
+                bloques.extend(lineas_log[-cuota:])
+        return "\n".join(bloques)
 
     def _cleanup(self) -> None:
         # No se hace LOCK_UN: si el hijo sigue vivo conserva el fd heredado y,
@@ -265,5 +322,6 @@ class JobManager:
         self._lock_fd = None
         self._log_fh = None
         self._offset = 0
+        self._pipeline_offsets = {}
         self._mode = None
         self._started_monotonic = None

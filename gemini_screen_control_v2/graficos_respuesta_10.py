@@ -1,9 +1,11 @@
-"""graficos_12.py: Regenera la gráfica de Gemini a partir del código copiado.
+"""graficos_respuesta_10.py: Regenera la gráfica de Gemini en un sandbox.
 
-El texto del portapapeles incluye el bloque Python que generó la gráfica. Ese
-código se ejecuta con bubblewrap en una carpeta temporal, sin red y sin acceso
-al proyecto, con el CSV de la corrida. La imagen resultante se normaliza como
-`imagen.png` para enviarla por Telegram.
+Módulo autocontenido de `gemini_screen_control_v2`.
+
+El texto copiado incluye uno o más bloques ```python```. Ese código se ejecuta
+con bubblewrap en una carpeta temporal, sin red y sin acceso al proyecto, con
+el snapshot CSV de la corrida. La imagen resultante se guarda en
+`outputs/imagenes/` con la fecha y hora del proceso y se envía por Telegram.
 """
 
 from __future__ import annotations
@@ -16,19 +18,33 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
 
-import config_00 as cfg
-from log_00 import logger_gemini
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+TMP_DIR = Path("/tmp/opencode")
+IMAGENES_DIR = PROJECT_ROOT / "outputs" / "imagenes"
+FORMATO_FECHA_TITULO = "%Y-%m-%d %H:%M:%S"
+FORMATO_NOMBRE_IMAGEN = "%Y-%m-%d_%H-%M-%S"
 
-LOGGER = logger_gemini("graficos")
+EJECUTABLE_BWRAP = "bwrap"
+TIMEOUT_GRAFICOS_S = 90.0
+CPU_GRAFICOS_S = 75
+MEMORIA_MAXIMA_GRAFICOS_MB = 4096
+TAMANO_MAXIMO_ARCHIVO_GRAFICO_MB = 200
+MAX_PROCESOS_GRAFICOS = 4096
+MAX_ARCHIVOS_ABIERTOS_GRAFICOS = 128
+MAX_PIXELES_GRAFICA = 40_000_000
+MIN_ANCHO_GRAFICA = 320
+MIN_ALTO_GRAFICA = 200
 
 PATRON_BLOQUE_PYTHON = re.compile(
     r"```[ \t]*(?:python|py)[ \t]*\r?\n(.*?)```",
     re.IGNORECASE | re.DOTALL,
 )
+PATRON_BLOQUE_CERRADO = re.compile(r"```[^\n]*\n.*?```", re.DOTALL)
 
 
 @dataclass(frozen=True)
@@ -39,12 +55,25 @@ class ResultadoGrafico:
 
 
 def extraer_codigo_python(texto: str) -> str:
-    """Une los bloques ```python``` de la respuesta, ignorando ```text```."""
+    """Une los bloques ```python```/```py``` de la respuesta."""
     bloques = [
         coincidencia.group(1).strip()
         for coincidencia in PATRON_BLOQUE_PYTHON.finditer(texto)
     ]
-    return "\n\n".join(bloque for bloque in bloques if bloque)
+    if bloques:
+        return "\n\n".join(bloque for bloque in bloques if bloque)
+
+    # Respaldo: bloques sin lenguaje que claramente son matplotlib.
+    for coincidencia in PATRON_BLOQUE_CERRADO.finditer(texto):
+        bloque = coincidencia.group(0)
+        if "matplotlib" in bloque or "plt." in bloque:
+            lineas = bloque.splitlines()
+            if lineas and lineas[0].strip().startswith("```"):
+                lineas = lineas[1:]
+            if lineas and lineas[-1].strip().startswith("```"):
+                lineas = lineas[:-1]
+            return "\n".join(lineas).strip()
+    return ""
 
 
 def _normalizar_codigo(codigo: str) -> str:
@@ -65,27 +94,27 @@ def _limitar_recursos() -> None:
     """Límites del proceso hijo (se aplican además del aislamiento bwrap)."""
     import resource
 
-    cpu = int(cfg.CPU_GRAFICOS_S)
-    memoria = int(cfg.MEMORIA_MAXIMA_GRAFICOS_MB) * 1024 * 1024
-    archivo = int(cfg.TAMANO_MAXIMO_ARCHIVO_GRAFICO_MB) * 1024 * 1024
+    cpu = int(CPU_GRAFICOS_S)
+    memoria = int(MEMORIA_MAXIMA_GRAFICOS_MB) * 1024 * 1024
+    archivo = int(TAMANO_MAXIMO_ARCHIVO_GRAFICO_MB) * 1024 * 1024
     resource.setrlimit(resource.RLIMIT_CPU, (cpu, cpu))
     resource.setrlimit(resource.RLIMIT_AS, (memoria, memoria))
     resource.setrlimit(resource.RLIMIT_FSIZE, (archivo, archivo))
     resource.setrlimit(
         resource.RLIMIT_NPROC,
-        (cfg.MAX_PROCESOS_GRAFICOS, cfg.MAX_PROCESOS_GRAFICOS),
+        (MAX_PROCESOS_GRAFICOS, MAX_PROCESOS_GRAFICOS),
     )
     resource.setrlimit(
         resource.RLIMIT_NOFILE,
-        (cfg.MAX_ARCHIVOS_ABIERTOS_GRAFICOS, cfg.MAX_ARCHIVOS_ABIERTOS_GRAFICOS),
+        (MAX_ARCHIVOS_ABIERTOS_GRAFICOS, MAX_ARCHIVOS_ABIERTOS_GRAFICOS),
     )
 
 
 def _comando_bwrap(trabajo: Path) -> list[str]:
     """Comando del sandbox: sistema de solo lectura y /work como única salida."""
-    venv = cfg.PROJECT_ROOT / "venv"
+    venv = PROJECT_ROOT / "venv"
     comando = [
-        cfg.EJECUTABLE_BWRAP,
+        EJECUTABLE_BWRAP,
         "--unshare-all",
         "--die-with-parent",
         "--new-session",
@@ -127,18 +156,17 @@ def _comando_bwrap(trabajo: Path) -> list[str]:
         "--",
         str(venv / "bin" / "python"),
         "-I",
-        "/work/sandbox_ejecutor_13.py",
+        "/work/sandbox_ejecutor_11.py",
     ]
     return comando
 
 
 def _directorio_temporal() -> Path:
-    base = cfg.DIRECTORIO_TEMPORAL
     try:
-        base.mkdir(parents=True, exist_ok=True)
-        return Path(tempfile.mkdtemp(prefix="gemini_grafico_", dir=base))
+        TMP_DIR.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(prefix="gemini_grafico_v2_", dir=TMP_DIR))
     except OSError:
-        return Path(tempfile.mkdtemp(prefix="gemini_grafico_"))
+        return Path(tempfile.mkdtemp(prefix="gemini_grafico_v2_"))
 
 
 def _imagenes_validas(trabajo: Path) -> list[Path]:
@@ -150,23 +178,45 @@ def _imagenes_validas(trabajo: Path) -> list[Path]:
             with Image.open(ruta) as imagen:
                 ancho, alto = imagen.size
                 if (
-                    ancho < cfg.MIN_ANCHO_GRAFICA
-                    or alto < cfg.MIN_ALTO_GRAFICA
-                    or ancho * alto > cfg.MAX_PIXELES_GRAFICA
+                    ancho < MIN_ANCHO_GRAFICA
+                    or alto < MIN_ALTO_GRAFICA
+                    or ancho * alto > MAX_PIXELES_GRAFICA
                 ):
                     continue
                 imagen.verify()
-        except Exception as exc:
-            LOGGER.warning(
-                "Imagen descartada (%s): %s", ruta.name, type(exc).__name__
-            )
+        except Exception:
             continue
         validas.append(ruta)
     return validas
 
 
+def _parsear_timestamp(timestamp_proceso: str) -> datetime | None:
+    try:
+        return datetime.fromisoformat(timestamp_proceso)
+    except (TypeError, ValueError):
+        return None
+
+
+def fecha_hora_proceso(timestamp_proceso: str) -> str:
+    """Fecha y hora local del proceso para mostrar en la gráfica."""
+    momento = _parsear_timestamp(timestamp_proceso)
+    if momento is None:
+        return str(timestamp_proceso).strip() or "proceso"
+    return momento.strftime(FORMATO_FECHA_TITULO)
+
+
+def nombre_imagen_proceso(timestamp_proceso: str) -> str:
+    """Nombre de archivo seguro con la fecha y hora del proceso."""
+    momento = _parsear_timestamp(timestamp_proceso)
+    if momento is not None:
+        return f"{momento.strftime(FORMATO_NOMBRE_IMAGEN)}.png"
+    limpio = re.sub(r"[^0-9A-Za-z_-]+", "-", str(timestamp_proceso or ""))
+    limpio = limpio.strip("-") or "proceso"
+    return f"{limpio}.png"
+
+
 def _guardar_como_imagen_png(origen: Path, destino: Path) -> None:
-    """Reescribe la imagen como PNG real con el nombre que espera Telegram."""
+    """Reescribe la imagen como PNG real con el nombre del proceso."""
     with Image.open(origen) as imagen:
         if imagen.mode not in ("RGB", "RGBA"):
             imagen = imagen.convert("RGBA" if "A" in imagen.getbands() else "RGB")
@@ -175,23 +225,22 @@ def _guardar_como_imagen_png(origen: Path, destino: Path) -> None:
         imagen.save(destino, format="PNG")
 
 
-def generar_imagen(texto: str, snapshot: Path) -> ResultadoGrafico:
-    """Ejecuta el código de Gemini y devuelve la imagen generada, si la hay."""
-    inicio = time.perf_counter()
+def generar_imagen(
+    texto: str, snapshot: Path, timestamp_proceso: str
+) -> ResultadoGrafico:
+    """Ejecuta el código de Gemini y guarda la imagen generada, si la hay."""
     codigo = extraer_codigo_python(texto)
+    bloques = len(PATRON_BLOQUE_PYTHON.findall(texto))
     if not codigo:
         return ResultadoGrafico(None, 0, "sin bloque de código Python")
-
-    bloques = len(PATRON_BLOQUE_PYTHON.findall(texto))
-    ejecutable = shutil.which(cfg.EJECUTABLE_BWRAP)
-    if not ejecutable:
-        return ResultadoGrafico(
-            None, bloques, f"no se encontró {cfg.EJECUTABLE_BWRAP}"
-        )
     if not snapshot.is_file():
         return ResultadoGrafico(None, bloques, f"no existe {snapshot.name}")
 
-    runner = Path(__file__).resolve().with_name("sandbox_ejecutor_13.py")
+    ejecutable = shutil.which(EJECUTABLE_BWRAP)
+    if not ejecutable:
+        return ResultadoGrafico(None, bloques, f"no se encontró {EJECUTABLE_BWRAP}")
+
+    runner = Path(__file__).resolve().with_name("sandbox_ejecutor_11.py")
     if not runner.is_file():
         return ResultadoGrafico(None, bloques, "falta el ejecutor del sandbox")
 
@@ -200,8 +249,11 @@ def generar_imagen(texto: str, snapshot: Path) -> ResultadoGrafico:
         (trabajo / "codigo_gemini.py").write_text(
             _normalizar_codigo(codigo), encoding="utf-8"
         )
-        shutil.copy2(runner, trabajo / "sandbox_ejecutor_13.py")
+        shutil.copy2(runner, trabajo / "sandbox_ejecutor_11.py")
         shutil.copy2(snapshot, trabajo / snapshot.name)
+        (trabajo / "titulo_grafica.txt").write_text(
+            fecha_hora_proceso(timestamp_proceso), encoding="utf-8"
+        )
 
         proceso = subprocess.Popen(
             _comando_bwrap(trabajo),
@@ -213,7 +265,7 @@ def generar_imagen(texto: str, snapshot: Path) -> ResultadoGrafico:
             preexec_fn=_limitar_recursos,
         )
         try:
-            salida, _ = proceso.communicate(timeout=cfg.TIMEOUT_GRAFICOS_S)
+            salida, _ = proceso.communicate(timeout=TIMEOUT_GRAFICOS_S)
         except subprocess.TimeoutExpired:
             try:
                 os.killpg(proceso.pid, signal.SIGKILL)
@@ -227,43 +279,30 @@ def generar_imagen(texto: str, snapshot: Path) -> ResultadoGrafico:
                 salida, _ = proceso.communicate(timeout=5)
             except subprocess.TimeoutExpired:
                 salida = ""
-            LOGGER.error(
-                "La ejecución del código de Gemini excedió %.0f s.",
-                cfg.TIMEOUT_GRAFICOS_S,
-            )
-            return ResultadoGrafico(None, bloques, "tiempo de ejecución agotado")
-
-        LOGGER.debug("Salida del sandbox: %s", (salida or "")[-4000:])
-        if proceso.returncode != 0:
-            LOGGER.warning(
-                "El código de Gemini falló (código=%s): %s",
-                proceso.returncode,
-                (salida or "")[-1000:],
-            )
             return ResultadoGrafico(
-                None, bloques, f"el código terminó con código {proceso.returncode}"
+                None,
+                bloques,
+                f"tiempo de ejecución agotado ({TIMEOUT_GRAFICOS_S:.0f} s)",
+            )
+
+        if proceso.returncode != 0:
+            return ResultadoGrafico(
+                None,
+                bloques,
+                f"el código terminó con código {proceso.returncode}: "
+                f"{(salida or '')[-500:].strip()}",
             )
 
         candidatas = _imagenes_validas(trabajo)
         if not candidatas:
             return ResultadoGrafico(None, bloques, "el código no generó una imagen")
 
-        # El nombre para Telegram es imagen.png. Si el código guardó varios
-        # archivos se toma el más reciente. Se escribe en un directorio temporal
-        # independiente del sandbox; el orquestador lo elimina tras enviarla.
         origen = max(candidatas, key=lambda ruta: ruta.stat().st_mtime)
-        destino_dir = Path(tempfile.mkdtemp(prefix="gemini_grafico_out_"))
-        destino = destino_dir / "imagen.png"
+        IMAGENES_DIR.mkdir(parents=True, exist_ok=True)
+        destino = IMAGENES_DIR / nombre_imagen_proceso(timestamp_proceso)
         _guardar_como_imagen_png(origen, destino)
-        LOGGER.debug(
-            "Gráfica generada: %s (bloques=%d duracion_s=%.2f).",
-            destino,
-            bloques,
-            time.perf_counter() - inicio,
-        )
         return ResultadoGrafico(destino, bloques, "imagen generada")
     except Exception as exc:
-        LOGGER.exception("No se pudo generar la gráfica de Gemini: %s", exc)
-        return ResultadoGrafico(None, bloques, f"fallo: {type(exc).__name__}")
+        return ResultadoGrafico(None, bloques, f"fallo: {type(exc).__name__}: {exc}")
     finally:
         shutil.rmtree(trabajo, ignore_errors=True)

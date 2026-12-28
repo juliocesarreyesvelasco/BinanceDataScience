@@ -19,6 +19,8 @@ RestartSec=5
 # lock heredado y el bot nuevo lo detecta ocupado.
 KillMode=process
 Environment=PYTHONUNBUFFERED=1
+Environment="DISPLAY=:0"
+Environment="XAUTHORITY=/home/julioc/.Xauthority"
 StandardOutput=journal
 StandardError=journal
 

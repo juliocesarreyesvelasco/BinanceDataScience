@@ -12,6 +12,7 @@ VENV_DIR="$PROJECT_ROOT/venv"
 REQ_FILE="$PROJECT_ROOT/requirements.txt"
 HASH_FILE="$PROJECT_ROOT/logs/.requirements.hash"
 MAIN_SCRIPT="$PROJECT_ROOT/orchestrator_01.py"
+GEMINI_SCRIPT="$PROJECT_ROOT/gemini_screen_control_v2/suborquestador_00.py"
 
 mkdir -p "$PROJECT_ROOT/logs"
 
@@ -40,8 +41,8 @@ if [ -f "$REQ_FILE" ]; then
 fi
 
 PYTHON_PIPELINE="$VENV_DIR/bin/python3"
-echo "[CHECK] Verificando sintaxis de $(basename "$MAIN_SCRIPT")..."
-if ! "$PYTHON_PIPELINE" -m py_compile "$MAIN_SCRIPT"; then
+echo "[CHECK] Verificando sintaxis de $(basename "$MAIN_SCRIPT") y $(basename "$GEMINI_SCRIPT")..."
+if ! "$PYTHON_PIPELINE" -m py_compile "$MAIN_SCRIPT" "$GEMINI_SCRIPT"; then
     echo "[ERROR] Fallo de sintaxis. Abortando."
     return 1
 fi

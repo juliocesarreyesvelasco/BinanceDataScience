@@ -3,8 +3,8 @@
 - pipeline.logs: hitos de ingesta y exportación; el detalle queda en DEBUG.
 - orquestador.log: hitos de orquestadores y del launcher.
 - telegram.log: bot y ejecución lanzada desde Telegram.
-- gemini.log: control de pantalla de Gemini (configurado en
-  `gemini_screen_control/log_00.py`).
+- gemini.log: control de pantalla de Gemini (gestionado por
+  `gemini_screen_control_v2/`).
 """
 
 from __future__ import annotations

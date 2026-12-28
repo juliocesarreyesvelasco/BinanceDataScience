@@ -7,7 +7,7 @@ sudo apt update
 sudo apt install -y x11-xserver-utils wmctrl xdotool xfce4-screenshooter python3-tk python3-venv util-linux
 ```
 
-`wmctrl` y `xdotool` los usa `gemini_screen_control` para localizar, activar y validar la geometría de Chrome. `xfce4-screenshooter` es el capturador de pantalla principal; también se aceptan `gnome-screenshot`, `scrot` o ImageMagick `import`.
+`wmctrl` y `xdotool` los usa `gemini_screen_control_v2` para localizar, activar y validar la geometría de Chrome. `xfce4-screenshooter` es el capturador de pantalla principal; también se aceptan `gnome-screenshot`, `scrot` o ImageMagick `import`.
 
 ## Unidades
 

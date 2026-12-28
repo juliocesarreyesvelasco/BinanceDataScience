@@ -3,21 +3,29 @@
 Flujo:
 1. Ejecuta la ingesta y exportación de snapshots (sub-orquestador ETL).
 2. Si la ingesta fue exitosa y esta corrida generó un snapshot 5m nuevo de BTC,
-   lanza `gemini_screen_control/orquestador_00.py` (adjunto + prompt + espera +
-   copia + Telegram).
-3. Si la etapa de Gemini falla, propaga su código de salida, lo registra y
-   cierra la ventana de Chrome para no dejar el escritorio a medias.
+   lanza `gemini_screen_control_v2/suborquestador_00.py` (adjunto + prompt +
+   espera + copia + bitácora + gráfica + Telegram).
+3. Si la etapa de Gemini falla, propaga su código de salida y lo registra. El
+   suborquestador v2 es el único dueño del cierre normal de la pestaña de
+   Chrome/Gemini (solo si abrió Chrome); este orquestador solo cierra Chrome
+   tras agotar el watchdog, después de matar el grupo de procesos de Gemini.
+4. Si la ingesta fue parcial (algún símbolo falló o el sentimiento quedó
+   incompleto) pero BTC se procesó, continúa con Gemini y envía un aviso
+   best-effort a Telegram.
 
 Códigos de salida:
 - 0: descarga completada sin Gemini (o con `--sin-gemini`).
+- 2: argumentos inválidos (símbolos vacíos o fuera de whitelist).
 - 20: descarga y flujo Gemini completados.
 - 21: descarga completada, pero Gemini se omitió (pantalla bloqueada, sin
   snapshot o sin BTC en la corrida).
+- 124: la etapa Gemini excedió el watchdog y se mató su grupo.
 - Cualquier otro: fallo del pipeline o de Gemini.
 """
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
@@ -28,20 +36,26 @@ BASE_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
 sys.path.append(os.path.join(BASE_DIR, "data_ingestion"))
 
 import ingestion_orchestrator_01 as etl_pipeline
+from entorno_grafico_00 import preparar_entorno_grafico
 from log_config_00 import logger_ingesta, logger_orquestador
 
-GEMINI_DIR = BASE_DIR / "gemini_screen_control"
-GEMINI_SCRIPT = GEMINI_DIR / "orquestador_00.py"
-GEMINI_CIERRE = GEMINI_DIR / "cierre_11.py"
+GEMINI_DIR = BASE_DIR / "gemini_screen_control_v2"
+GEMINI_SCRIPT = GEMINI_DIR / "suborquestador_00.py"
+GEMINI_CIERRE = GEMINI_DIR / "cierre_chrome_12.py"
+NOTIFICA_TELEGRAM = GEMINI_DIR / "notifica_telegram_13.py"
 GEMINI_PYTHON = BASE_DIR / "venv" / "bin" / "python"
 SNAPSHOT_DIR_BTC = BASE_DIR / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
 SIMBOLO_SNAPSHOT = "BTCUSDT"
 # El timer procesa todos los pares únicamente en estas horas locales.
 HORAS_ALTS = frozenset({10, 18})
-# 9 min de espera interna de la respuesta + margen de adjunto/copia/Telegram.
-ESPERA_GEMINI_S = 660.0
+# Watchdog de Gemini v2: la suma de timeouts internos de la secuencia
+# principal es ~1850 s; con cierre y avisos ronda ~1970 s. v2 además impone un
+# deadline global de 2100 s; 2400 s deja margen para matar su grupo y cerrar.
+ESPERA_GEMINI_S = 2400.0
 TIMEOUT_CIERRE_S = 60.0
+TIMEOUT_NOTIFICA_S = 40.0
+GRACIA_TERMINACION_GRUPO_S = 10.0
 EXIT_DESCARGA_OK = 0
 EXIT_GEMINI_OK = 20
 EXIT_GEMINI_OMITIDO = 21
@@ -54,10 +68,31 @@ def _python_pipeline() -> Path:
     return GEMINI_PYTHON if GEMINI_PYTHON.exists() else Path(sys.executable)
 
 
+def _normalizar_y_validar_simbolos(simbolos: list[str]) -> list[str]:
+    """Normaliza a mayúsculas, elimina duplicados y exige la whitelist."""
+    permitidos = set(etl_pipeline.PARES)
+    normalizados: list[str] = []
+    for simbolo in simbolos:
+        if not isinstance(simbolo, str) or not simbolo.strip():
+            raise ValueError("Símbolo vacío o inválido en --symbols.")
+        normalizado = simbolo.strip().upper()
+        if normalizado not in permitidos:
+            raise ValueError(
+                f"Símbolo no permitido: {simbolo!r}. "
+                f"Permitidos: {', '.join(etl_pipeline.PARES)}."
+            )
+        if normalizado not in normalizados:
+            normalizados.append(normalizado)
+    if not normalizados:
+        raise ValueError("--symbols requiere al menos un símbolo.")
+    return normalizados
+
+
 def _resolver_simbolos(args, hora: int | None = None) -> list[str] | None:
     """Resuelve el alcance de la descarga, independiente de Gemini.
 
-    - `--symbols` explícito: se respeta siempre (Telegram, pruebas, manual).
+    - `--symbols` explícito: se valida contra la whitelist y se respeta
+      siempre (Telegram, pruebas, manual).
     - Timer (`--timer`) a las 10 u 18: `None`, que el ETL interpreta como
       todos sus pares.
     - Resto de ejecuciones: solo BTC.
@@ -65,7 +100,7 @@ def _resolver_simbolos(args, hora: int | None = None) -> list[str] | None:
     `hora` permite probar la cadencia sin depender del reloj del sistema.
     """
     if args.symbols is not None:
-        return args.symbols
+        return _normalizar_y_validar_simbolos(args.symbols)
     hora_actual = datetime.now().hour if hora is None else hora
     if args.timer and hora_actual in HORAS_ALTS:
         return None
@@ -148,25 +183,140 @@ def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
     return None
 
 
+def _cerrar_pipes(proceso: subprocess.Popen) -> None:
+    """Cierra los pipes de un proceso para no dejar descriptores abiertos."""
+    for flujo in (proceso.stdin, proceso.stdout, proceso.stderr):
+        if flujo is not None:
+            try:
+                flujo.close()
+            except OSError:
+                pass
+
+
+def _terminar_grupo(
+    proceso: subprocess.Popen,
+    logger,
+    etiqueta: str,
+    gracia_s: float = GRACIA_TERMINACION_GRUPO_S,
+) -> None:
+    """Termina el grupo del proceso: SIGTERM al pgid, gracia y SIGKILL."""
+    pgid = proceso.pid
+    try:
+        os.killpg(pgid, signal.SIGTERM)
+    except ProcessLookupError:
+        proceso.wait()
+        return
+    except OSError:
+        logger.exception(
+            "[MAIN] %s: no se pudo enviar SIGTERM al grupo %s.", etiqueta, pgid
+        )
+        return
+    logger.warning(
+        "[MAIN] %s: timeout; SIGTERM al grupo %s (gracia %.0f s).",
+        etiqueta,
+        pgid,
+        gracia_s,
+    )
+    try:
+        proceso.wait(timeout=gracia_s)
+    except subprocess.TimeoutExpired:
+        pass
+
+    # Aunque el hijo directo haya salido, puede quedar algún nieto en el grupo.
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except OSError:
+        logger.exception(
+            "[MAIN] %s: no se pudo enviar SIGKILL al grupo %s.", etiqueta, pgid
+        )
+    else:
+        logger.error(
+            "[MAIN] %s: quedaban procesos del grupo %s tras SIGTERM; SIGKILL enviado.",
+            etiqueta,
+            pgid,
+        )
+
+    if proceso.poll() is None:
+        try:
+            proceso.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            logger.error(
+                "[MAIN] %s: el proceso %s no fue recolectado tras SIGKILL.",
+                etiqueta,
+                pgid,
+            )
+
+
+def _ejecutar_en_grupo(
+    comando: list[str],
+    logger,
+    timeout_s: float,
+    etiqueta: str,
+    *,
+    capturar: bool = True,
+    cwd: Path | None = None,
+) -> subprocess.CompletedProcess:
+    """Ejecuta un comando en su propia sesión y mata su grupo si expira."""
+    kwargs: dict = {
+        "cwd": str(cwd) if cwd is not None else None,
+        "start_new_session": True,
+    }
+    if capturar:
+        kwargs.update(capture_output=True, text=True)
+    proceso = subprocess.Popen(comando, **kwargs)
+    try:
+        stdout, stderr = proceso.communicate(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        _terminar_grupo(proceso, logger, etiqueta)
+        if capturar:
+            try:
+                stdout, stderr = proceso.communicate(timeout=5.0)
+            except (subprocess.TimeoutExpired, ValueError, OSError):
+                stdout, stderr = None, None
+                _cerrar_pipes(proceso)
+        else:
+            stdout, stderr = None, None
+        raise
+    return subprocess.CompletedProcess(
+        comando, proceso.returncode, stdout, stderr
+    )
+
+
 def _cerrar_chrome(logger) -> None:
-    """Cierra la ventana de Gemini desde el proceso auxiliar cierre_11.py."""
+    """Cierra la pestaña actual de Gemini tras un timeout del watchdog.
+
+    En terminaciones normales el cierre lo hace el suborquestador v2, que es
+    el único dueño del ciclo de vida de la pestaña que abrió.
+    """
+    preparar_entorno_grafico()
     if not GEMINI_CIERRE.exists():
         logger.warning("[MAIN] No existe %s; Chrome no se cierra.", GEMINI_CIERRE)
         return
     try:
-        resultado = subprocess.run(
+        resultado = _ejecutar_en_grupo(
             [str(_python_pipeline()), str(GEMINI_CIERRE)],
-            cwd=str(BASE_DIR),
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_CIERRE_S,
+            logger,
+            TIMEOUT_CIERRE_S,
+            "cierre_chrome_12",
+            capturar=True,
+            cwd=BASE_DIR,
         )
+    except subprocess.TimeoutExpired:
+        logger.error(
+            "[MAIN] El cierre de Chrome excedió %.0f s; se omite.", TIMEOUT_CIERRE_S
+        )
+        return
     except Exception:
         logger.exception("[MAIN] No se pudo ejecutar el cierre de Chrome.")
         return
-    salida = (resultado.stdout or resultado.stderr).strip()
+    salida = (resultado.stdout or resultado.stderr or "").strip()
     if resultado.returncode == 0:
-        logger.info("[MAIN] Chrome cerrado tras el fallo: %s", salida)
+        logger.info(
+            "[MAIN] Chrome cerrado tras el timeout de Gemini: %s",
+            salida or "(sin salida)",
+        )
     else:
         logger.error(
             "[MAIN] El cierre de Chrome devolvió código %s: %s",
@@ -176,11 +326,12 @@ def _cerrar_chrome(logger) -> None:
 
 
 def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
-    """Lanza el flujo de Gemini y devuelve su código de salida."""
+    """Lanza el flujo de Gemini en su propio grupo y devuelve su código."""
     if not GEMINI_SCRIPT.exists():
         logger.error("[MAIN] No existe el flujo de Gemini: %s", GEMINI_SCRIPT)
         return EXIT_GEMINI_NO_DISPONIBLE
 
+    preparar_entorno_grafico()
     comando = [str(_python_pipeline()), str(GEMINI_SCRIPT)]
     logger.info(
         "[MAIN] Etapa Gemini: snapshot=%s timeout_s=%.0f comando=%s",
@@ -190,37 +341,90 @@ def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
     )
     inicio = time.perf_counter()
     try:
-        resultado = subprocess.run(
-            comando, cwd=str(BASE_DIR), timeout=timeout_s
+        proceso = subprocess.Popen(
+            comando,
+            cwd=str(BASE_DIR),
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        logger.error(
-            "[MAIN] La etapa Gemini excedió %.0f s; se cierra Chrome y se aborta "
-            "el pipeline.",
-            timeout_s,
-        )
-        _cerrar_chrome(logger)
-        return EXIT_TIMEOUT_GEMINI
     except Exception:
         logger.exception("[MAIN] No se pudo lanzar la etapa Gemini.")
-        _cerrar_chrome(logger)
         return 1
 
-    duracion = time.perf_counter() - inicio
-    if resultado.returncode != 0:
+    try:
+        proceso.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
         logger.error(
-            "[MAIN] La etapa Gemini falló: código=%s duracion_s=%.2f. Se cierra "
-            "Chrome.",
-            resultado.returncode,
+            "[MAIN] La etapa Gemini excedió %.0f s; se mata su grupo y se cierra "
+            "Chrome antes de abortar el pipeline.",
+            timeout_s,
+        )
+        _terminar_grupo(proceso, logger, "etapa Gemini")
+        _cerrar_chrome(logger)
+        return EXIT_TIMEOUT_GEMINI
+
+    duracion = time.perf_counter() - inicio
+    if proceso.returncode != 0:
+        logger.error(
+            "[MAIN] La etapa Gemini falló: código=%s duracion_s=%.2f. El cierre "
+            "de Chrome quedó a cargo del suborquestador v2.",
+            proceso.returncode,
             duracion,
         )
-        _cerrar_chrome(logger)
-        return resultado.returncode
+        return proceso.returncode
 
     logger.info(
         "[MAIN] Etapa Gemini completada: duracion_s=%.2f.", duracion
     )
     return 0
+
+
+def _resumen_ingesta_parcial(resultado) -> str:
+    """Resume fallos de símbolos o sentimiento incompleto para Telegram."""
+    partes: list[str] = []
+    fallos = getattr(resultado, "fallos", None) or {}
+    if fallos:
+        detalle = "; ".join(
+            f"{simbolo}: {motivo}" for simbolo, motivo in sorted(fallos.items())
+        )
+        partes.append("fallos: " + detalle)
+    sentimiento = getattr(resultado, "sentimiento_incompleto", None) or []
+    if sentimiento:
+        partes.append("sentimiento incompleto: " + "; ".join(sentimiento))
+    if not partes:
+        return ""
+    procesados = getattr(resultado, "simbolos_procesados", None) or []
+    lista = ", ".join(procesados) if procesados else "(ninguno)"
+    return f"⚠️ Ingesta parcial (procesados: {lista}): " + " | ".join(partes)
+
+
+def _notificar_telegram(logger, mensaje: str) -> None:
+    """Envía un aviso best-effort sin abortar el pipeline si falla."""
+    if not NOTIFICA_TELEGRAM.exists():
+        logger.warning(
+            "[MAIN] No existe %s; no se envía aviso a Telegram.", NOTIFICA_TELEGRAM
+        )
+        return
+    try:
+        resultado = _ejecutar_en_grupo(
+            [str(_python_pipeline()), str(NOTIFICA_TELEGRAM), "--mensaje", mensaje],
+            logger,
+            TIMEOUT_NOTIFICA_S,
+            "notifica_telegram_13",
+            capturar=True,
+            cwd=BASE_DIR,
+        )
+    except Exception as exc:
+        logger.warning("[MAIN] No se pudo enviar aviso a Telegram: %s", exc)
+        return
+    if resultado.returncode != 0:
+        salida = (resultado.stderr or resultado.stdout or "").strip()
+        logger.warning(
+            "[MAIN] Aviso a Telegram falló (código=%s): %s",
+            resultado.returncode,
+            salida or "(sin salida)",
+        )
+    else:
+        logger.info("[MAIN] Aviso de ingesta parcial enviado a Telegram.")
 
 
 def _ejecutar_etapa_gemini(
@@ -229,6 +433,7 @@ def _ejecutar_etapa_gemini(
     inicio_wall: float,
     inicio_pipeline: float,
     simbolos: list[str] | None,
+    btc_procesado: bool = True,
 ) -> int:
     """Decide y ejecuta la etapa Gemini tras una ingesta exitosa.
 
@@ -241,6 +446,13 @@ def _ejecutar_etapa_gemini(
     if not args.exportar:
         logger.warning(
             "[MAIN] Etapa Gemini omitida: --sin-export no genera snapshots nuevos."
+        )
+        return EXIT_GEMINI_OMITIDO
+    if not btc_procesado:
+        logger.warning(
+            "[MAIN] Etapa Gemini omitida: %s no se procesó correctamente en "
+            "esta corrida.",
+            SIMBOLO_SNAPSHOT,
         )
         return EXIT_GEMINI_OMITIDO
 
@@ -362,9 +574,14 @@ def main():
 
     logger = logger_orquestador()
     etl_logger = logger_ingesta()
+    try:
+        simbolos = _resolver_simbolos(args)
+    except ValueError as exc:
+        logger.error("[MAIN] Argumentos inválidos: %s", exc)
+        print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
+        raise SystemExit(2)
     inicio = time.perf_counter()
     inicio_wall = time.time()
-    simbolos = _resolver_simbolos(args)
 
     logger.info("=== INICIO DE PIPELINE ===")
     logger.info(
@@ -391,8 +608,9 @@ def main():
         "[MAIN] Delegando en sub-orquestador ETL: ingestion_orchestrator_01.ejecutar_pipeline."
     )
 
+    resultado = None
     try:
-        exito_ingesta = etl_pipeline.ejecutar_pipeline(
+        resultado = etl_pipeline.ejecutar_pipeline(
             symbols=simbolos,
             data_dir=args.data_dir,
             exportar=args.exportar,
@@ -400,18 +618,31 @@ def main():
         )
     except Exception as e:
         logger.exception("[MAIN] Error crítico en el pipeline de datos: %s", e)
-        exito_ingesta = False
 
-    if not exito_ingesta:
+    if resultado is None or not resultado:
+        fallos = getattr(resultado, "fallos", None) or {}
         logger.error(
-            "[MAIN] La ingesta falló o no procesó datos. Abortando: duracion_s=%.2f, "
-            "código_salida=1.",
+            "[MAIN] La ingesta falló o no procesó datos%s. Abortando: "
+            "duracion_s=%.2f, código_salida=1.",
+            f" (fallos={fallos})" if fallos else "",
             time.perf_counter() - inicio,
         )
         sys.exit(1)
 
+    if not resultado.completo:
+        aviso = _resumen_ingesta_parcial(resultado)
+        if aviso:
+            logger.warning("[MAIN] %s", aviso)
+            _notificar_telegram(logger, aviso)
+
+    btc_procesado = SIMBOLO_SNAPSHOT in resultado.simbolos_procesados
     codigo_salida = _ejecutar_etapa_gemini(
-        args, logger, inicio_wall, inicio, simbolos
+        args,
+        logger,
+        inicio_wall,
+        inicio,
+        simbolos,
+        btc_procesado=btc_procesado,
     )
     # Un fallo de Gemini ya fue registrado; no se emite el cierre de éxito.
     if codigo_salida not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK, EXIT_GEMINI_OMITIDO):

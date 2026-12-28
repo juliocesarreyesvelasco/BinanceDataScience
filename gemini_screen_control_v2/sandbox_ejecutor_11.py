@@ -1,18 +1,21 @@
-"""sandbox_ejecutor_13.py: Ejecuta dentro de bwrap el código copiado de Gemini.
+"""sandbox_ejecutor_11.py: Ejecuta dentro de bwrap el código copiado de Gemini.
 
-Vive en la carpeta temporal del sandbox como /work/sandbox_ejecutor_13.py y no
+Vive en la carpeta temporal del sandbox como /work/sandbox_ejecutor_11.py y no
 importa nada del proyecto. Después de ejecutar el código de Gemini:
 
 1. Reactiva el autoescalado del eje Y en todos los ejes, porque el código de la
    respuesta suele fijar `set_ylim(...)` con valores de otra corrida y recorta
    las series.
-2. Vuelca las figuras abiertas como `imagen.png` (o `imagen_N.png`).
+2. Pone la fecha y hora del proceso como título de la gráfica, en lugar de la
+   etiqueta antigua de precio y bandas de Bollinger.
+3. Vuelca las figuras abiertas como `imagen.png` (o `imagen_N.png`).
 
 Códigos de salida: 0 correcto, 1 el código de Gemini falló, 2 fallo del entorno.
 """
 
 from __future__ import annotations
 
+import re
 import sys
 import traceback
 import types
@@ -20,17 +23,17 @@ from pathlib import Path
 
 TRABAJO = Path("/work")
 CODIGO = TRABAJO / "codigo_gemini.py"
+ARCHIVO_TITULO = TRABAJO / "titulo_grafica.txt"
 NOMBRE_IMAGEN = "imagen.png"
 DPI = 160
+PATRON_ETIQUETA_PRECIO_BANDAS = re.compile(
+    r"Precio\s*,\s*Bandas de Bollingu?er\s*\(\s*20\s*,\s*2\s*\)",
+    re.IGNORECASE,
+)
 
 
 def _instalar_ipython_minimo() -> None:
-    """Evita que imports de notebook rompan la ejecución del código.
-
-    matplotlib consulta `IPython.get_ipython()` y `IPython.version_info` desde
-    `pyplot` y desde el canvas base, así que el stub debe existir antes de
-    importar `matplotlib.pyplot` y debe exponer ambos atributos.
-    """
+    """Evita que imports de notebook rompan la ejecución del código."""
     modulo_ipython = types.ModuleType("IPython")
     modulo_display = types.ModuleType("IPython.display")
     modulo_display.display = lambda *args, **kwargs: None
@@ -65,13 +68,55 @@ def _autoescalar_ejes_y(plt) -> None:
                 )
 
 
+def _leer_titulo_proceso() -> str:
+    try:
+        return ARCHIVO_TITULO.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()
+    except OSError:
+        return ""
+
+
+def _es_etiqueta_precio_bandas(texto: str) -> bool:
+    normalizado = texto.casefold()
+    return "precio" in normalizado and (
+        "bollinguer" in normalizado or "bollinger" in normalizado
+    )
+
+
+def _aplicar_titulo_proceso(plt, titulo: str) -> None:
+    """Sustituye la etiqueta antigua y fija la fecha/hora como título."""
+    if not titulo:
+        return
+    for numero in plt.get_fignums():
+        figura = plt.figure(numero)
+        ejes = list(figura.axes)
+        for eje in ejes:
+            leyenda = eje.get_legend()
+            if leyenda is None:
+                continue
+            titulo_leyenda = leyenda.get_title()
+            if titulo_leyenda and _es_etiqueta_precio_bandas(
+                titulo_leyenda.get_text()
+            ):
+                leyenda.set_title(titulo)
+            for texto in leyenda.get_texts():
+                if _es_etiqueta_precio_bandas(texto.get_text()):
+                    texto.set_text(titulo)
+        suptitulo = getattr(figura, "_suptitle", None)
+        if suptitulo is not None and _es_etiqueta_precio_bandas(
+            suptitulo.get_text()
+        ):
+            figura.suptitle("")
+        if ejes:
+            ejes[0].set_title(titulo)
+
+
 def _guardar_figuras(plt) -> int:
     """Guarda las figuras abiertas como imagen.png / imagen_N.png."""
     figuras = [plt.figure(numero) for numero in plt.get_fignums()]
     if not figuras:
         return 0
-    # El código de Gemini suele llamar a savefig por su cuenta; esas imágenes se
-    # descartan porque no tienen el eje Y autoescalado aplicado.
     for ruta in TRABAJO.rglob("*.png"):
         try:
             ruta.unlink()
@@ -93,6 +138,9 @@ def main() -> int:
     except OSError as exc:
         print(f"No se pudo leer el código: {exc}", flush=True)
         return 2
+    titulo_proceso = _leer_titulo_proceso()
+    if titulo_proceso:
+        fuente = PATRON_ETIQUETA_PRECIO_BANDAS.sub(titulo_proceso, fuente)
 
     _instalar_ipython_minimo()
     try:
@@ -108,7 +156,6 @@ def main() -> int:
     try:
         exec(compile(fuente, str(CODIGO), "exec"), espacio)
     except SystemExit as exc:
-        # El código puede terminar con sys.exit(0); eso no es un fallo.
         codigo = exc.code
         if codigo not in (None, 0):
             print(f"El código terminó con SystemExit({codigo}).", flush=True)
@@ -119,6 +166,7 @@ def main() -> int:
 
     try:
         _autoescalar_ejes_y(plt)
+        _aplicar_titulo_proceso(plt, titulo_proceso)
         guardadas = _guardar_figuras(plt)
     except BaseException:
         traceback.print_exc()
