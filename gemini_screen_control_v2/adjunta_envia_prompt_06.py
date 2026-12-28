@@ -78,8 +78,11 @@ MAX_INTENTOS_SELECCION_MULTIPLE = 2
 # Composer de Gemini con las tarjetas de los adjuntos.
 # Amplia a lo ancho para cubrir dos chips en la misma fila o apilados.
 REGION_TARJETA_ADJUNTO = (690, 620, 1480, 960)
-TOLERANCIA_X_TARJETA = 15
+TOLERANCIA_X_TARJETA = 20
 MAX_GAP_Y_TARJETA = 30
+MAX_LINEAS_POR_TARJETA = 4
+PATRON_FRAGMENTO_TARJETA = re.compile(r"^[A-Za-z0-9_.\-\u2026]+$")
+PATRON_ELIPSIS_TARJETA = re.compile(r"(?:\.{2,}|\u2026)")
 REGION_CAMPO_TEXTO = (730, 810, 1450, 930)
 # Respaldo si no se dispone del bbox del campo; en uso normal la región de
 # verificación se deriva del campo OCR localizado (ver
@@ -90,8 +93,12 @@ MARGEN_Y_VERIFICACION_PROMPT = 45
 MARGEN_DERECHO_VERIFICACION_PROMPT = 600
 
 # Prompt solicitado; los nombres se sustituyen con los archivos adjuntos.
+# La gráfica se genera localmente en CPU, por eso Gemini no debe devolver
+# código ni imagen: solo los dos escenarios y la conclusión.
 PLANTILLA_PROMPT = (
     "Anexo los archivos {archivo_5m} y {archivo_720} realiza tu analisis. "
+    "No devuelvas codigo ni grafica. Usa exactamente estos 3 encabezados: "
+    "## ESCENARIO ALCISTA, ## ESCENARIO BAJISTA y ## CONCLUSION. "
     "verbose=off"
 )
 
@@ -613,71 +620,166 @@ def _esperar_cierre_dialogo(espera_s: float) -> None:
         time.sleep(0.3)
 
 
-def _textos_tarjeta(lineas: list[dict[str, object]]) -> list[str]:
-    """Concatena cada nombre de adjunto aunque el OCR lo parta en dos líneas."""
-    textos: list[str] = []
-    for indice, linea in enumerate(lineas):
-        texto = normalizar(str(linea["texto"]))
-        if "bitcoin" not in texto:
+def _es_fragmento_tarjeta(texto: str) -> bool:
+    """True si la línea parece continuación de un nombre de archivo."""
+    limpio = texto.strip()
+    if not limpio or any(caracter.isspace() for caracter in limpio):
+        return False
+    return bool(PATRON_FRAGMENTO_TARJETA.fullmatch(limpio))
+
+
+def _tarjetas_ocr(lineas: list[dict[str, object]]) -> list[dict[str, object]]:
+    """Agrupa las líneas OCR por tarjeta/tarjeta-columna del composer.
+
+    Gemini muestra los nombres partidos en dos líneas y, cuando hay dos
+    adjuntos, las columnas quedan intercaladas en la salida del OCR. Cada
+    línea de continuación se asigna al ancla ``Bitcoin`` más cercana en X,
+    siempre que esté justo debajo y sea un fragmento válido de nombre.
+    """
+    anclas: list[dict[str, object]] = []
+    for linea in lineas:
+        texto = str(linea.get("texto", "")).strip()
+        if "bitcoin" not in normalizar(texto):
             continue
-        partes = [texto]
-        x0 = linea["bbox"][0]
-        y_anterior = linea["bbox"][3]
-        for siguiente in lineas[indice + 1 :]:
-            texto_siguiente = normalizar(str(siguiente["texto"]))
-            if "bitcoin" in texto_siguiente:
-                break
-            if siguiente["bbox"][1] - y_anterior > MAX_GAP_Y_TARJETA:
-                break
-            if abs(siguiente["bbox"][0] - x0) <= TOLERANCIA_X_TARJETA:
-                partes.append(texto_siguiente)
-                y_anterior = siguiente["bbox"][3]
-        textos.append("".join(partes))
-    return textos
+        bbox = [int(valor) for valor in linea["bbox"]]
+        anclas.append(
+            {
+                "bbox": bbox,
+                "partes": [(bbox[1], bbox[0], texto)],
+            }
+        )
+    if not anclas:
+        return []
+    anclas.sort(key=lambda ancla: (ancla["bbox"][1], ancla["bbox"][0]))
+
+    for linea in lineas:
+        texto = str(linea.get("texto", "")).strip()
+        if "bitcoin" in normalizar(texto):
+            continue
+        if not _es_fragmento_tarjeta(texto):
+            continue
+        bbox = [int(valor) for valor in linea["bbox"]]
+        candidatas: list[tuple[int, int, dict[str, object]]] = []
+        for ancla in anclas:
+            ax0, _ay0, ax1, ay1 = ancla["bbox"]
+            x0, y0, x1, _y1 = bbox
+            if y0 < ay1 - 2 or y0 - ay1 > MAX_GAP_Y_TARJETA:
+                continue
+            dx = abs(x0 - ax0)
+            solape = min(x1, ax1) - max(x0, ax0)
+            if dx > TOLERANCIA_X_TARJETA and solape <= 0:
+                continue
+            candidatas.append((dx, -solape, ancla))
+        if not candidatas:
+            continue
+        _dx, _solape, mejor = min(candidatas, key=lambda item: (item[0], item[1]))
+        if len(mejor["partes"]) < MAX_LINEAS_POR_TARJETA:
+            mejor["partes"].append((bbox[1], bbox[0], texto))
+
+    tarjetas: list[dict[str, object]] = []
+    for ancla in anclas:
+        partes = sorted(ancla["partes"], key=lambda parte: (parte[0], parte[1]))
+        texto_ocr = "".join(parte[2] for parte in partes)
+        normalizado = normalizar(texto_ocr)
+        segmentos_elipsis = PATRON_ELIPSIS_TARJETA.split(texto_ocr)
+        tiene_elipsis = len(segmentos_elipsis) > 1
+        prefijo_elipsis = (
+            normalizar(segmentos_elipsis[0]) if tiene_elipsis else ""
+        )
+        sufijo_elipsis = (
+            normalizar("".join(segmentos_elipsis[1:])) if tiene_elipsis else ""
+        )
+        tarjetas.append(
+            {
+                "texto_ocr": texto_ocr,
+                "normalizado": normalizado,
+                "segmentos": [parte[2] for parte in partes],
+                "tiene_elipsis": tiene_elipsis,
+                "prefijo_elipsis": prefijo_elipsis,
+                "sufijo_elipsis": sufijo_elipsis,
+            }
+        )
+    return tarjetas
 
 
-def _texto_tarjeta(lineas: list[dict[str, object]]) -> str:
-    """Primer nombre de adjunto detectado (compatibilidad y diagnóstico)."""
-    textos = _textos_tarjeta(lineas)
-    return textos[0] if textos else ""
+def _sufijo_distintivo_archivo(archivo: Path) -> str:
+    """Normaliza la parte ``HHMM_timeframe`` que distingue 5m de 12h."""
+    partes = archivo.stem.split("_")
+    if len(partes) >= 2:
+        return normalizar("_".join(partes[-2:]))
+    return normalizar(archivo.stem)
+
+
+def _tarjeta_coincide(
+    tarjeta: dict[str, object], objetivo: str, sufijo_distintivo: str
+) -> bool:
+    normalizado = str(tarjeta["normalizado"])
+    if objetivo and objetivo in normalizado:
+        return True
+    if not tarjeta["tiene_elipsis"]:
+        return False
+    prefijo = str(tarjeta["prefijo_elipsis"])
+    sufijo = str(tarjeta["sufijo_elipsis"])
+    if not prefijo or not sufijo:
+        return False
+    if len(prefijo) < len("bitcoin"):
+        return False
+    if len(prefijo) + len(sufijo) > len(objetivo):
+        return False
+    if not objetivo.startswith(prefijo):
+        return False
+    if not objetivo.endswith(sufijo):
+        return False
+    return bool(sufijo_distintivo) and sufijo.endswith(sufijo_distintivo)
 
 
 def _evaluador_tarjetas(archivos: list[Path]):
-    objetivos = [(normalizar(archivo.stem), archivo.name) for archivo in archivos]
+    objetivos = [
+        (
+            normalizar(archivo.stem),
+            _sufijo_distintivo_archivo(archivo),
+            archivo.name,
+        )
+        for archivo in archivos
+    ]
 
     def evaluar(lineas: list[dict[str, object]]) -> dict[str, object] | None:
-        textos = _textos_tarjeta(lineas)
+        tarjetas_ocr = _tarjetas_ocr(lineas)
+        if len(tarjetas_ocr) != len(objetivos):
+            return None
+        usadas: set[int] = set()
         tarjetas: dict[str, dict[str, str]] = {}
         faltantes: list[str] = []
-        for objetivo, nombre in objetivos:
-            texto = next((t for t in textos if objetivo in t), None)
-            if texto is None:
+        for objetivo, sufijo_distintivo, nombre in objetivos:
+            indice = next(
+                (
+                    i
+                    for i, tarjeta in enumerate(tarjetas_ocr)
+                    if i not in usadas
+                    and _tarjeta_coincide(
+                        tarjeta, objetivo, sufijo_distintivo
+                    )
+                ),
+                None,
+            )
+            if indice is None:
                 faltantes.append(nombre)
-            else:
-                tarjetas[nombre] = {"texto_ocr": texto}
+                continue
+            usadas.add(indice)
+            tarjeta = tarjetas_ocr[indice]
+            tarjetas[nombre] = {
+                "texto_ocr": str(tarjeta["texto_ocr"]),
+                "texto_normalizado": str(tarjeta["normalizado"]),
+            }
         if faltantes:
             return None
         return {
             "tarjetas": tarjetas,
             "faltantes": [],
-            "textos_ocr": textos,
+            "textos_ocr": [
+                str(tarjeta["texto_ocr"]) for tarjeta in tarjetas_ocr
+            ],
             "lineas_ocr": [linea["texto"] for linea in lineas],
-        }
-
-    return evaluar
-
-
-def _evaluador_tarjeta(archivo: Path):
-    """Evaluador de una sola tarjeta (compatibilidad con pruebas antiguas)."""
-    evaluador = _evaluador_tarjetas([archivo])
-
-    def evaluar(lineas: list[dict[str, object]]) -> dict[str, object] | None:
-        resultado = evaluador(lineas)
-        if resultado is None:
-            return None
-        return {
-            "texto_ocr": resultado["tarjetas"][archivo.name]["texto_ocr"],
-            "lineas_ocr": resultado["lineas_ocr"],
         }
 
     return evaluar
@@ -809,20 +911,6 @@ def _esperar_tarjetas_adjunto(
         f"busqueda={resumen_busqueda(busqueda)}).",
         EXIT_ADJUNTO,
     )
-
-
-def _esperar_tarjeta_adjunto(
-    archivo: Path,
-    debug: bool,
-    ventana: tuple[int, int, int, int] | None = None,
-) -> dict[str, object]:
-    """Compatibilidad: espera una única tarjeta."""
-    resultado = _esperar_tarjetas_adjunto([archivo], debug, ventana)
-    return {
-        "texto_ocr": resultado["tarjetas"][archivo.name]["texto_ocr"],
-        "lineas_ocr": resultado["lineas_ocr"],
-        "busqueda": resultado["busqueda"],
-    }
 
 
 def _evaluar_campo_texto(
@@ -1104,18 +1192,9 @@ def adjuntar_enviar_y_esperar(
     time.sleep(espera)
     LOGGER.info("Espera inicial de %.1f s completada.", espera)
 
-    archivo_5m = archivos[0]
-    registro_5m = registros_archivos[0]
     return {
         "codigo": EXIT_OK,
-        # Compatibilidad con el suborquestador y la bitácora: el 5m sigue
-        # siendo el snapshot principal de la corrida.
-        "archivo": archivo_5m.name,
-        "ruta": str(archivo_5m),
-        "bytes": registro_5m["bytes"],
-        "mtime_ns": registro_5m["mtime_ns"],
         "archivos": registros_archivos,
-        "fila": filas[0],
         "filas": filas,
         "tarjetas": tarjetas,
         **datos_prompt,

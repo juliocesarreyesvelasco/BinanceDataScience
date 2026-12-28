@@ -264,8 +264,10 @@ class TestTarjetaAdjunto(unittest.TestCase):
             self._linea("812_5", [796, 847, 834, 862]),
             self._linea("Pregunta a Gemini", [817, 890, 956, 907]),
         ]
+        tarjetas = prompt._tarjetas_ocr(lineas)
         self.assertEqual(
-            prompt._texto_tarjeta(lineas), "bitcoin221218125"
+            [tarjeta["normalizado"] for tarjeta in tarjetas],
+            ["bitcoin221218125"],
         )
 
     def test_sondea_calibrada_y_luego_amplia(self) -> None:
@@ -307,12 +309,15 @@ class TestTarjetaAdjunto(unittest.TestCase):
             ),
             mock.patch.object(prompt.time, "sleep"),
         ):
-            resultado = prompt._esperar_tarjeta_adjunto(
-                Path("Bitcoin_2212_1812_5.csv"),
+            resultado = prompt._esperar_tarjetas_adjunto(
+                [Path("Bitcoin_2212_1812_5.csv")],
                 debug=False,
                 ventana=(0, 72, 1920, 1080),
             )
-        self.assertEqual(resultado["texto_ocr"], "bitcoin221218125")
+        self.assertEqual(
+            resultado["tarjetas"]["Bitcoin_2212_1812_5.csv"]["texto_ocr"],
+            "Bitcoin_2212_1812_5",
+        )
         self.assertEqual(llamadas, [0, None])
 
 
@@ -398,6 +403,10 @@ class TestPromptSinFallback(unittest.TestCase):
         self.assertIn("Bitcoin_2212_1616_5.csv", datos["prompt"])
         self.assertIn("Bitcoin_2212_1616_720.csv", datos["prompt"])
         self.assertIn("Anexo los archivos", datos["prompt"])
+        self.assertIn("No devuelvas codigo ni grafica", datos["prompt"])
+        self.assertIn("ESCENARIO ALCISTA", datos["prompt"])
+        self.assertIn("ESCENARIO BAJISTA", datos["prompt"])
+        self.assertIn("CONCLUSION", datos["prompt"])
 
 
 class TestAdjuntoDoble(unittest.TestCase):
@@ -462,7 +471,9 @@ class TestAdjuntoDoble(unittest.TestCase):
                 "confianza": 0.99,
             },
         ]
-        textos = prompt._textos_tarjeta(lineas)
+        textos = [
+            tarjeta["normalizado"] for tarjeta in prompt._tarjetas_ocr(lineas)
+        ]
         self.assertEqual(
             textos,
             ["bitcoin241217305csv", "bitcoin24121730720csv"],
@@ -506,8 +517,196 @@ class TestAdjuntoDoble(unittest.TestCase):
         self.assertEqual(
             texto,
             "Anexo los archivos Bitcoin_2412_1730_5.csv y "
-            "Bitcoin_2412_1730_720.csv realiza tu analisis. verbose=off",
+            "Bitcoin_2412_1730_720.csv realiza tu analisis. "
+            "No devuelvas codigo ni grafica. Usa exactamente estos 3 "
+            "encabezados: ## ESCENARIO ALCISTA, ## ESCENARIO BAJISTA y "
+            "## CONCLUSION. verbose=off",
         )
+
+    def test_ocr_real_reconoce_dos_tarjetas_con_nombre_truncado(self) -> None:
+        lineas = [
+            {
+                "texto": "CSV",
+                "bbox": [797, 809, 825, 824],
+                "confianza": 0.97,
+            },
+            {
+                "texto": "Bitcoin_2812_1",
+                "bbox": [917, 863, 1007, 878],
+                "confianza": 0.99,
+            },
+            {
+                "texto": "Bitcoin_28...2",
+                "bbox": [798, 864, 880, 878],
+                "confianza": 0.97,
+            },
+            {
+                "texto": "518_5",
+                "bbox": [916, 880, 955, 896],
+                "confianza": 1.0,
+            },
+            {
+                "texto": "_1518_720",
+                "bbox": [798, 881, 860, 895],
+                "confianza": 0.95,
+            },
+            {
+                "texto": "Pregunta a Gemini",
+                "bbox": [817, 924, 956, 941],
+                "confianza": 0.98,
+            },
+        ]
+        evaluar = prompt._evaluador_tarjetas(
+            [
+                Path("Bitcoin_2812_1518_5.csv"),
+                Path("Bitcoin_2812_1518_720.csv"),
+            ]
+        )
+        resultado = evaluar(lineas)
+        self.assertIsNotNone(resultado)
+        self.assertEqual(
+            set(resultado["tarjetas"]),
+            {
+                "Bitcoin_2812_1518_5.csv",
+                "Bitcoin_2812_1518_720.csv",
+            },
+        )
+        self.assertEqual(
+            resultado["tarjetas"]["Bitcoin_2812_1518_5.csv"]["texto_ocr"],
+            "Bitcoin_2812_1518_5",
+        )
+        self.assertEqual(
+            resultado["tarjetas"]["Bitcoin_2812_1518_720.csv"]["texto_ocr"],
+            "Bitcoin_28...2_1518_720",
+        )
+        self.assertNotIn(
+            "Pregunta a Gemini",
+            " ".join(str(t) for t in resultado["textos_ocr"]),
+        )
+
+    def test_ocr_real_funciona_con_anclas_en_orden_invertido(self) -> None:
+        lineas = [
+            {
+                "texto": "Bitcoin_28...2",
+                "bbox": [798, 864, 880, 878],
+                "confianza": 0.97,
+            },
+            {
+                "texto": "Bitcoin_2812_1",
+                "bbox": [917, 863, 1007, 878],
+                "confianza": 0.99,
+            },
+            {
+                "texto": "_1518_720",
+                "bbox": [798, 881, 860, 895],
+                "confianza": 0.95,
+            },
+            {
+                "texto": "518_5",
+                "bbox": [916, 880, 955, 896],
+                "confianza": 1.0,
+            },
+        ]
+        evaluar = prompt._evaluador_tarjetas(
+            [
+                Path("Bitcoin_2812_1518_5.csv"),
+                Path("Bitcoin_2812_1518_720.csv"),
+            ]
+        )
+        resultado = evaluar(lineas)
+        self.assertIsNotNone(resultado)
+        self.assertEqual(set(resultado["tarjetas"]), {
+            "Bitcoin_2812_1518_5.csv",
+            "Bitcoin_2812_1518_720.csv",
+        })
+
+    def test_ocr_con_solo_una_tarjeta_no_confirma_ambas(self) -> None:
+        lineas = [
+            {
+                "texto": "Bitcoin_2812_1",
+                "bbox": [917, 863, 1007, 878],
+                "confianza": 0.99,
+            },
+            {
+                "texto": "518_5",
+                "bbox": [916, 880, 955, 896],
+                "confianza": 1.0,
+            },
+        ]
+        evaluar = prompt._evaluador_tarjetas(
+            [
+                Path("Bitcoin_2812_1518_5.csv"),
+                Path("Bitcoin_2812_1518_720.csv"),
+            ]
+        )
+        self.assertIsNone(evaluar(lineas))
+
+    def test_ocr_con_hora_distinta_no_confirma(self) -> None:
+        lineas = [
+            {
+                "texto": "Bitcoin_2812_1",
+                "bbox": [917, 863, 1007, 878],
+                "confianza": 0.99,
+            },
+            {
+                "texto": "Bitcoin_28...2",
+                "bbox": [798, 864, 880, 878],
+                "confianza": 0.97,
+            },
+            {
+                "texto": "518_5",
+                "bbox": [916, 880, 955, 896],
+                "confianza": 1.0,
+            },
+            {
+                "texto": "_1518_720",
+                "bbox": [798, 881, 860, 895],
+                "confianza": 0.95,
+            },
+        ]
+        evaluar = prompt._evaluador_tarjetas(
+            [
+                Path("Bitcoin_2812_1515_5.csv"),
+                Path("Bitcoin_2812_1515_720.csv"),
+            ]
+        )
+        self.assertIsNone(evaluar(lineas))
+
+    def test_ocr_con_tres_tarjetas_no_confunde_el_par(self) -> None:
+        lineas = [
+            {
+                "texto": "Bitcoin_2812_1",
+                "bbox": [917, 863, 1007, 878],
+                "confianza": 0.99,
+            },
+            {
+                "texto": "Bitcoin_28...2",
+                "bbox": [798, 864, 880, 878],
+                "confianza": 0.97,
+            },
+            {
+                "texto": "518_5",
+                "bbox": [916, 880, 955, 896],
+                "confianza": 1.0,
+            },
+            {
+                "texto": "_1518_720",
+                "bbox": [798, 881, 860, 895],
+                "confianza": 0.95,
+            },
+            {
+                "texto": "Bitcoin_2812_1518_5.csv",
+                "bbox": [1050, 863, 1200, 878],
+                "confianza": 0.99,
+            },
+        ]
+        evaluar = prompt._evaluador_tarjetas(
+            [
+                Path("Bitcoin_2812_1518_5.csv"),
+                Path("Bitcoin_2812_1518_720.csv"),
+            ]
+        )
+        self.assertIsNone(evaluar(lineas))
 
     def test_seleccion_multiple_usa_ctrl_y_verifica_ambas_filas(self) -> None:
         fake = FakePyAutoGUI()

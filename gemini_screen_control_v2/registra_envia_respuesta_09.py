@@ -1,18 +1,16 @@
-"""registra_envia_respuesta_09.py: Bitácora y envío de la respuesta de Gemini.
+"""registra_envia_respuesta_09.py: Bitácora y envío del texto de Gemini.
 
 Se ejecuta después de `copia_respuesta_08.py`:
 1. Lee el portapapeles sin liberarlo.
 2. Escribe en una bitácora Markdown append-only solo el texto narrativo (sin
-   bloques de código) y el timestamp ISO del proceso (solo en corridas reales;
-   `--dry-run` no escribe).
-3. Separa la respuesta en: Escenario alcista, Escenario bajista, código Python
-   y Continuación/condiciones de invalidación. Si no se reconoce ningún
-   encabezado narrativo, usa la narrativa completa como respaldo
-   (`modo=narrativa_completa`) en lugar de perder la respuesta.
-4. Genera la gráfica del código Python con el snapshot 5 min.
-5. Envía a Telegram lo disponible en orden: alcista, bajista, imagen y
-   continuación/invalidación (o narrativa de respaldo + imagen). La sección 3
-   es solo la imagen: si la gráfica falla, no se envía texto de aviso.
+   bloques de código si Gemini los incluyera por error) y el timestamp ISO del
+   proceso (solo en corridas reales; `--dry-run` no escribe).
+3. Separa la respuesta en: Escenario alcista, Escenario bajista y Conclusión.
+   Si no se reconoce ningún encabezado narrativo, usa la narrativa completa
+   como respaldo (`modo=narrativa_completa`) en lugar de perder la respuesta.
+4. Envía a Telegram lo disponible en orden: alcista, bajista y conclusión (o
+   narrativa de respaldo). La gráfica se genera localmente en memoria después,
+   en `grafica_bollinger_15.py`, a partir de los dos snapshots de la corrida.
 
 Uso:
     venv/bin/python gemini_screen_control_v2/registra_envia_respuesta_09.py \
@@ -47,8 +45,6 @@ from zoneinfo import ZoneInfo
 import requests
 from dotenv import load_dotenv
 
-import graficos_respuesta_10 as graficos
-
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = PROJECT_ROOT / "logs"
 GEMINI_LOG = LOG_DIR / "gemini.log"
@@ -63,7 +59,6 @@ VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
 VARIABLE_TELEGRAM_CHAT = "TELEGRAM_CONTROL_CHAT_ID"
 LIMITE_TELEGRAM = 4000
 TIMEOUT_TELEGRAM_S = 25.0
-TIMEOUT_IMAGEN_S = 60.0
 PAUSA_ENTRE_ENVIOS_S = 0.5
 
 MIN_CARACTERES_RESPUESTA = 80
@@ -71,7 +66,7 @@ ZONA_HORARIA = ZoneInfo("America/Mexico_City")
 
 ENCABEZADO_ALCISTA = "📈 ESCENARIO ALCISTA"
 ENCABEZADO_BAJISTA = "📉 ESCENARIO BAJISTA"
-ENCABEZADO_CONTINUACION = "🔁 CONTINUACIÓN Y CONDICIONES DE INVALIDACIÓN"
+ENCABEZADO_CONCLUSION = "📌 CONCLUSIÓN"
 ENCABEZADO_ALTERNATIVO = "📝 RESPUESTA GEMINI (formato alternativo)"
 
 EXIT_OK = 0
@@ -190,7 +185,16 @@ def _es_bajista(linea: str) -> bool:
     return texto.startswith("escenariobajista") and len(texto) <= 90
 
 
-def _es_continuacion(linea: str) -> bool:
+def _es_conclusion(linea: str) -> bool:
+    texto = normalizar(linea)
+    return (
+        texto.startswith("conclusion")
+        or (texto.startswith("conclusiones"))
+    ) and len(texto) <= 120
+
+
+def _es_continuacion_legacy(linea: str) -> bool:
+    """Compatibilidad con respuestas viejas de continuación/invalidación."""
     texto = normalizar(linea)
     return (
         "continuacion" in texto
@@ -230,7 +234,7 @@ def _extraer_bloque(
     return "\n".join(lineas[inicio:fin]).strip()
 
 
-def _fin_bloque_continuacion(
+def _fin_bloque_conclusion(
     lineas: list[str], inicio: int, nivel: int
 ) -> int:
     """Fin del bloque: siguiente regla horizontal o encabezado de nivel <=."""
@@ -244,11 +248,11 @@ def _fin_bloque_continuacion(
 
 
 def parsear_secciones(texto: str) -> dict[str, object]:
-    """Separa la respuesta en las cuatro secciones operativas.
+    """Separa la respuesta en alcista, bajista y conclusión.
 
-    La respuesta real puede traer la continuación/invalidación como subsección
-    dentro de cada escenario. En ese caso se extraen ambas subsecciones y se
-    envían juntas como cuarta sección, con su escenario de origen.
+    Acepta como conclusión el encabezado nuevo (`Conclusión`) y, por
+    compatibilidad, el encabezado anterior de continuación/invalidación. Los
+    bloques de código ajenos se ignoran igual que antes.
     """
     lineas, narrativas = _lineas_narrativas(texto)
 
@@ -258,32 +262,28 @@ def parsear_secciones(texto: str) -> dict[str, object]:
     idx_bajista = next(
         (i for i, linea in enumerate(narrativas) if _es_bajista(linea)), None
     )
-    continuaciones = [
-        i for i, linea in enumerate(narrativas) if _es_continuacion(linea)
+    conclusiones = [
+        i
+        for i, linea in enumerate(narrativas)
+        if _es_conclusion(linea) or _es_continuacion_legacy(linea)
     ]
 
     # Si Gemini cambia el formato y no se reconoce ningún encabezado narrativo,
     # se usa la narrativa completa como respaldo en lugar de perder la
     # respuesta. Si se reconoce al menos uno, se mantiene el modo estructurado.
-    if idx_alcista is None and idx_bajista is None and not continuaciones:
+    if idx_alcista is None and idx_bajista is None and not conclusiones:
         narrativa = extraer_narrativa(texto)
-        codigo = graficos.extraer_codigo_python(texto)
-        bloques_codigo = len(graficos.PATRON_BLOQUE_PYTHON.findall(texto))
         faltantes: list[str] = []
         if not narrativa:
             faltantes.append("narrativa")
-        if not codigo:
-            faltantes.append("codigo")
         return {
             "modo": "narrativa_completa",
             "alcista": "",
             "bajista": "",
-            "codigo": codigo,
-            "continuacion": "",
+            "conclusion": "",
             "narrativa": narrativa,
-            "bloques_codigo": bloques_codigo,
             "faltantes": faltantes,
-            "indices": {"alcista": None, "bajista": None, "continuacion": []},
+            "indices": {"alcista": None, "bajista": None, "conclusion": []},
         }
 
     def _siguiente(indices: list[int], desde: int) -> int:
@@ -294,22 +294,22 @@ def parsear_secciones(texto: str) -> dict[str, object]:
     if idx_alcista is not None:
         fin = min(
             _siguiente([i for i in (idx_bajista,) if i is not None], idx_alcista),
-            _siguiente(continuaciones, idx_alcista),
+            _siguiente(conclusiones, idx_alcista),
         )
         alcista = _extraer_bloque(lineas, idx_alcista + 1, fin)
 
     bajista = ""
     if idx_bajista is not None:
-        fin = _siguiente(continuaciones, idx_bajista)
+        fin = _siguiente(conclusiones, idx_bajista)
         bajista = _extraer_bloque(lineas, idx_bajista + 1, fin)
 
-    bloques_continuacion: list[tuple[str, str]] = []
+    bloques_conclusion: list[tuple[str, str]] = []
     ultimo_fin = 0
-    for idx in continuaciones:
+    for idx in conclusiones:
         nivel = _nivel_encabezado(lineas[idx])
         if nivel == 99:
             nivel = 3
-        fin = _fin_bloque_continuacion(lineas, idx, nivel)
+        fin = _fin_bloque_conclusion(lineas, idx, nivel)
         ultimo_fin = max(ultimo_fin, fin)
         bloque = _extraer_bloque(lineas, idx + 1, fin)
         if not bloque:
@@ -322,13 +322,13 @@ def parsear_secciones(texto: str) -> dict[str, object]:
             padre = "bajista"
         else:
             padre = ""
-        bloques_continuacion.append((padre, bloque))
+        bloques_conclusion.append((padre, bloque))
 
-    continuacion = ""
-    if bloques_continuacion:
+    conclusion = ""
+    if bloques_conclusion:
         partes: list[str] = []
-        for padre, bloque in bloques_continuacion:
-            if len(bloques_continuacion) > 1 and padre:
+        for padre, bloque in bloques_conclusion:
+            if len(bloques_conclusion) > 1 and padre:
                 partes.append(f"**Escenario {padre}**\n\n{bloque}")
             else:
                 partes.append(bloque)
@@ -340,34 +340,27 @@ def parsear_secciones(texto: str) -> dict[str, object]:
             ).strip()
             if cierre:
                 partes.append(cierre)
-        continuacion = "\n\n".join(partes).strip()
+        conclusion = "\n\n".join(partes).strip()
 
-    codigo = graficos.extraer_codigo_python(texto)
-    bloques_codigo = len(graficos.PATRON_BLOQUE_PYTHON.findall(texto))
-
-    faltantes: list[str] = []
+    faltantes = []
     if not alcista:
         faltantes.append("alcista")
     if not bajista:
         faltantes.append("bajista")
-    if not codigo:
-        faltantes.append("codigo")
-    if not continuacion:
-        faltantes.append("continuacion")
+    if not conclusion:
+        faltantes.append("conclusion")
 
     return {
         "modo": "estructurado",
         "alcista": alcista,
         "bajista": bajista,
-        "codigo": codigo,
-        "continuacion": continuacion,
+        "conclusion": conclusion,
         "narrativa": "",
-        "bloques_codigo": bloques_codigo,
         "faltantes": faltantes,
         "indices": {
             "alcista": idx_alcista,
             "bajista": idx_bajista,
-            "continuacion": continuaciones,
+            "conclusion": conclusiones,
         },
     }
 
@@ -473,36 +466,6 @@ def enviar_texto(
     return True, enviados, len(bloques)
 
 
-def enviar_imagen(ruta: Path, token: str, chat: str) -> bool:
-    if not ruta.is_file():
-        LOGGER.error("Imagen Telegram no enviada: no existe el archivo.")
-        return False
-    url = f"https://api.telegram.org/bot{token}/sendPhoto"
-    try:
-        with ruta.open("rb") as archivo:
-            respuesta = requests.post(
-                url,
-                data={"chat_id": chat},
-                files={"photo": (ruta.name, archivo, "image/png")},
-                timeout=TIMEOUT_IMAGEN_S,
-            )
-    except Exception as exc:
-        LOGGER.error("Imagen Telegram falló por %s.", type(exc).__name__)
-        return False
-    ok = False
-    try:
-        ok = respuesta.status_code == 200 and bool(respuesta.json().get("ok"))
-    except ValueError:
-        ok = False
-    LOGGER.debug(
-        "Imagen Telegram %s (http=%d, archivo=%s).",
-        "enviada" if ok else "rechazada",
-        respuesta.status_code,
-        ruta.name,
-    )
-    return ok
-
-
 def resolver_snapshot_5m(ruta: str | None) -> Path:
     if ruta:
         candidato = Path(ruta).expanduser()
@@ -565,8 +528,7 @@ def escribir_bitacora(
                     for nombre in (
                         "alcista",
                         "bajista",
-                        "codigo",
-                        "continuacion",
+                        "conclusion",
                         "narrativa",
                     )
                     if secciones.get(nombre)
@@ -594,7 +556,6 @@ def anotar_envio_telegram(
     ruta: Path,
     run_id: str,
     envios: dict[str, object],
-    grafica_detalle: str,
 ) -> None:
     """Añade el resultado del envío a Telegram al final de la entrada."""
     try:
@@ -613,8 +574,6 @@ def anotar_envio_telegram(
                 if detalle:
                     linea += f" ({detalle})"
                 archivo.write(linea + "\n")
-            if grafica_detalle:
-                archivo.write(f"- gráfica: {grafica_detalle}\n")
             archivo.write("\n---\n\n")
             archivo.flush()
             os.fsync(archivo.fileno())
@@ -627,8 +586,7 @@ def _resumen_secciones(secciones: dict[str, object]) -> str:
         f"modo={secciones.get('modo', 'estructurado')} "
         f"alcista={len(str(secciones['alcista']))} "
         f"bajista={len(str(secciones['bajista']))} "
-        f"codigo={len(str(secciones['codigo']))} "
-        f"continuacion={len(str(secciones['continuacion']))} "
+        f"conclusion={len(str(secciones['conclusion']))} "
         f"narrativa={len(str(secciones.get('narrativa', '')))} "
         f"faltantes={secciones['faltantes']}"
     )
@@ -639,7 +597,6 @@ def procesar(
     snapshot_arg: str | None,
     chat_id: str | None,
     dry_run: bool,
-    debug: bool,
 ) -> dict[str, object]:
     inicio = time.perf_counter()
     timestamp_proceso = _timestamp_proceso()
@@ -689,28 +646,17 @@ def procesar(
             for nombre in (
                 "alcista",
                 "bajista",
-                "codigo",
-                "continuacion",
+                "conclusion",
                 "narrativa",
             )
         },
         "faltantes": secciones["faltantes"],
-        "bloques_codigo": secciones["bloques_codigo"],
         "bitacora": str(ruta_bitacora),
         "bitacora_escrita": not dry_run,
         "dry_run": dry_run,
     }
 
     if dry_run:
-        grafica_detalle = ""
-        if secciones["codigo"]:
-            grafico = graficos.generar_imagen(
-                texto, snapshot, timestamp_proceso
-            )
-            grafica_detalle = grafico.detalle
-            if grafico.imagen is not None:
-                grafica_detalle += f" ({grafico.imagen})"
-        resultado["grafica"] = grafica_detalle
         resultado["envios"] = {"dry_run": True}
         resultado["duracion_s"] = round(time.perf_counter() - inicio, 2)
         return resultado
@@ -724,7 +670,6 @@ def procesar(
         )
 
     envios: dict[str, object] = {}
-    grafica_detalle = ""
 
     if secciones.get("narrativa"):
         contenido = limpiar_markdown(str(secciones["narrativa"]))
@@ -759,37 +704,17 @@ def procesar(
         }
         time.sleep(PAUSA_ENTRE_ENVIOS_S)
 
-    if secciones["codigo"]:
-        grafico = graficos.generar_imagen(texto, snapshot, timestamp_proceso)
-        grafica_detalle = grafico.detalle
-        if grafico.imagen is None:
-            LOGGER.warning(
-                "Sección 3 (solo imagen): no se generó la gráfica: %s",
-                grafico.detalle,
-            )
-            envios["imagen"] = {
-                "ok": False,
-                "detalle": f"sin imagen: {grafico.detalle}",
-            }
-        else:
-            ok = enviar_imagen(grafico.imagen, token, chat)
-            envios["imagen"] = {
-                "ok": ok,
-                "detalle": f"imagen {grafico.imagen.name}",
-            }
-        time.sleep(PAUSA_ENTRE_ENVIOS_S)
-
-    if secciones["continuacion"]:
-        contenido = limpiar_markdown(str(secciones["continuacion"]))
+    if secciones["conclusion"]:
+        contenido = limpiar_markdown(str(secciones["conclusion"]))
         ok, enviados, total = enviar_texto(
-            f"{ENCABEZADO_CONTINUACION}\n\n{contenido}", token, chat
+            f"{ENCABEZADO_CONCLUSION}\n\n{contenido}", token, chat
         )
-        envios["continuacion"] = {
+        envios["conclusion"] = {
             "ok": ok,
             "detalle": f"{enviados}/{total} bloques",
         }
 
-    anotar_envio_telegram(ruta_bitacora, run_id, envios, grafica_detalle)
+    anotar_envio_telegram(ruta_bitacora, run_id, envios)
 
     hash_final = _hash_texto(_leer_portapapeles())
     conservado = hash_final == hash_inicial
@@ -802,7 +727,6 @@ def procesar(
         LOGGER.debug("Portapapeles conservado tras el envío (hash=%s).", hash_final[:16])
 
     resultado["envios"] = envios
-    resultado["grafica"] = grafica_detalle
     resultado["portapapeles_conservado"] = conservado
     resultado["duracion_s"] = round(time.perf_counter() - inicio, 2)
 
@@ -837,8 +761,7 @@ def main() -> int:
         "--dry-run",
         action="store_true",
         help=(
-            "No escribe la bitácora ni envía a Telegram; valida parser y "
-            "generación de la gráfica."
+            "No escribe la bitácora ni envía a Telegram; valida el parser."
         ),
     )
     parser.add_argument(
@@ -873,7 +796,6 @@ def main() -> int:
             args.snapshot,
             args.chat_id,
             args.dry_run,
-            args.debug,
         )
     except ErrorPaso as exc:
         LOGGER.error("Paso fallido (codigo=%d): %s", exc.codigo, exc)

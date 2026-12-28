@@ -10,9 +10,9 @@ Flujo:
    conversación del cuaderno.
 5. Ejecuta `adjunta_archivo_05.py`, que localiza el `+` por forma, lo pulsa
    y elige `Subir archivos` por OCR. Deja abierto el diálogo del archivo.
-6. Ejecuta `adjunta_envia_prompt_06.py`, que resuelve el último snapshot 5 min
-   de `outputs/btcusdt`, lo adjunta con Enter, escribe el prompt con su nombre
-   real, lo envía y espera 30 s.
+6. Ejecuta `adjunta_envia_prompt_06.py`, que resuelve el último par de
+   snapshots 5 min y 12 h de `outputs/btcusdt`, los adjunta con Enter,
+   escribe el prompt con sus nombres reales, lo envía y espera 30 s.
 7. Ejecuta `valida_microfono_07.py`, que sondea cada 5 s la aparición del
    micrófono en el composer; si a los 2 minutos no aparece, busca por OCR
    `Pregunta a Gemini` y `Automático`. Entre ambos pasos el máximo es 5 min
@@ -20,15 +20,18 @@ Flujo:
 8. Ejecuta `copia_respuesta_08.py`, que desplaza la conversación, pulsa el
    icono de copiar y valida el portapapeles sin liberarlo.
 9. Ejecuta `registra_envia_respuesta_09.py`, que guarda la respuesta en
-   `outputs/bitacora_gemini.md`, separa las cuatro secciones, genera la
-   gráfica con el snapshot del paso 6 y envía todo a Telegram.
-10. Se detiene en el primer fallo y propaga un código distinto de cero.
-11. Al terminar (éxito, fallo o timeout) cierra la pestaña actual de
+   `outputs/bitacora_gemini.md`, separa alcista, bajista y conclusión, y envía
+   los textos a Telegram.
+10. Ejecuta `grafica_bollinger_15.py`, que lee ambos snapshots en CPU, genera
+    en memoria la gráfica local de Bandas de Bollinger 5m/30m/12h y envía sus
+    bytes a Telegram sin escribir la imagen en disco.
+11. Se detiene en el primer fallo y propaga un código distinto de cero.
+12. Al terminar (éxito, fallo o timeout) cierra la pestaña actual de
     Chrome/Gemini mediante `cierre_chrome_12.py`; si Ctrl+W no basta, fuerza
     el cierre de la ventana y del proceso de Chrome.
-12. Ante un fallo duro o un envío parcial, envía un aviso corto a Telegram con
+13. Ante un fallo duro o un envío parcial, envía un aviso corto a Telegram con
     `notifica_telegram_13.py`.
-13. Impone un deadline global (`DEADLINE_GLOBAL_S`); si se agota, mata el
+14. Impone un deadline global (`DEADLINE_GLOBAL_S`); si se agota, mata el
     grupo del paso en curso y termina con `EXIT_TIEMPO_AGOTADO`.
 
 El suborquestador no ejecuta clics, OCR ni capturas: solo coordina y decide.
@@ -46,8 +49,8 @@ Códigos de salida:
 - 6: fallo al hacer el clic fijo en la primera conversación.
 - 7: no se localizó el símbolo `+` en el compositor.
 - 8: no se localizó `Subir archivos` en el menú del `+`.
-- 9: no hay snapshot 5 min válido en `outputs/btcusdt`.
-- 10: fallo al seleccionar o adjuntar el snapshot en el diálogo.
+- 9: no hay un par de snapshots 5m/12h válido en `outputs/btcusdt`.
+- 10: fallo al seleccionar o adjuntar los snapshots en el diálogo.
 - 11: fallo al escribir o enviar el prompt en el composer.
 - 12: no se detectó el micrófono ni las leyendas de fin dentro del plazo.
 - 13: no se localizó el icono de copiar en la respuesta.
@@ -57,6 +60,7 @@ Códigos de salida:
 - 17: no se pudo enviar nada a Telegram.
 - 18: el flujo terminó bien pero no se pudo cerrar la pestaña de Chrome/Gemini.
 - 19: se agotó el deadline global del flujo.
+- 20: no se pudo generar o enviar la gráfica local de Bollinger.
 """
 
 from __future__ import annotations
@@ -92,6 +96,7 @@ ADJUNTA_ENVIA_PROMPT = BASE_DIR / "adjunta_envia_prompt_06.py"
 VALIDA_MICROFONO = BASE_DIR / "valida_microfono_07.py"
 COPIA_RESPUESTA = BASE_DIR / "copia_respuesta_08.py"
 REGISTRA_ENVIA = BASE_DIR / "registra_envia_respuesta_09.py"
+GRAFICA_BOLLINGER = BASE_DIR / "grafica_bollinger_15.py"
 CIERRE_CHROME = BASE_DIR / "cierre_chrome_12.py"
 NOTIFICA_TELEGRAM = BASE_DIR / "notifica_telegram_13.py"
 PYTHON_VENV = PROJECT_ROOT / "venv" / "bin" / "python"
@@ -113,6 +118,7 @@ TIMEOUT_ENVIA_S = 210.0
 TIMEOUT_MICROFONO_S = ESPERA_RESPUESTA_MAX_S + 60.0
 TIMEOUT_COPIA_S = 240.0
 TIMEOUT_REGISTRA_S = 360.0
+TIMEOUT_GRAFICA_S = 120.0
 TIMEOUT_CIERRE_S = 80.0
 TIMEOUT_NOTIFICA_S = 40.0
 # Stretch total del flujo: suma de timeouts internos ~1850 s + limpieza/avisos
@@ -140,6 +146,7 @@ EXIT_SECCIONES = 16
 EXIT_TELEGRAM = 17
 EXIT_CIERRE_CHROME = 18
 EXIT_TIEMPO_AGOTADO = 19
+EXIT_GRAFICA = 20
 
 MENSAJES_ERROR = {
     EXIT_ENTORNO: "fallo de entorno o de ejecución",
@@ -150,8 +157,8 @@ MENSAJES_ERROR = {
     EXIT_CONVERSACION: "fallo al hacer el clic fijo en la primera conversación",
     EXIT_MAS: "no se localizó el símbolo '+' en el compositor",
     EXIT_SUBIR: "no se localizó 'Subir archivos' en el menú del '+'",
-    EXIT_SNAPSHOT: "no hay snapshot 5 min válido en outputs/btcusdt",
-    EXIT_ADJUNTO: "fallo al seleccionar o adjuntar el snapshot en el diálogo",
+    EXIT_SNAPSHOT: "no hay un par de snapshots 5m/12h válido en outputs/btcusdt",
+    EXIT_ADJUNTO: "fallo al seleccionar o adjuntar los snapshots en el diálogo",
     EXIT_PROMPT: "fallo al escribir o enviar el prompt en el composer",
     EXIT_MICROFONO: "no se detectó el micrófono ni las leyendas de fin dentro del tiempo máximo de espera",
     EXIT_COPIAR: "no se localizó el icono de copiar en la respuesta",
@@ -160,6 +167,7 @@ MENSAJES_ERROR = {
     EXIT_SECCIONES: "la respuesta no contiene secciones reconocibles para enviar",
     EXIT_TELEGRAM: "no se pudo enviar nada a Telegram",
     EXIT_TIEMPO_AGOTADO: "se agotó el deadline global del flujo",
+    EXIT_GRAFICA: "no se pudo generar o enviar la gráfica local de Bollinger",
 }
 
 LOGGER = logging.getLogger(LOGGER_BASE)
@@ -467,10 +475,10 @@ def _ejecutar_flujo(
     deadline: float,
     estado: dict[str, bool],
 ) -> int:
-    """Ejecuta apertura, validación, cuaderno, adjunto, espera, copia y envío."""
+    """Ejecuta apertura, validación, adjunto, prompt, copia, textos y gráfica."""
     inicio = time.perf_counter()
 
-    LOGGER.info("Paso 1/9: abriendo Chrome.")
+    LOGGER.info("Paso 1/10: abriendo Chrome.")
     # Se marca antes de lanzar el paso: si el proceso se queda colgado o el
     # suborquestador se interrumpe, el finally debe intentar cerrar Chrome.
     estado["chrome_abierto"] = True
@@ -490,7 +498,7 @@ def _ejecutar_flujo(
         return EXIT_APERTURA
 
     LOGGER.info(
-        "Paso 2/9: validando Gemini con sesión iniciada (espera máxima %.0f s).",
+        "Paso 2/10: validando Gemini con sesión iniciada (espera máxima %.0f s).",
         ESPERA_VALIDACION_S,
     )
     validacion = _ejecutar(
@@ -508,7 +516,7 @@ def _ejecutar_flujo(
     if codigo != 0:
         return EXIT_ENTORNO
 
-    LOGGER.info("Paso 3/9: abriendo el cuaderno TradingBitcoin por OCR.")
+    LOGGER.info("Paso 3/10: abriendo el cuaderno TradingBitcoin por OCR.")
     cuaderno = _ejecutar(
         ABRE_CUADERNO,
         [*argumentos_hijos, "--espera", f"{ESPERA_CUADERNO_S:.1f}"],
@@ -525,7 +533,7 @@ def _ejecutar_flujo(
             return EXIT_CUADERNO
         return EXIT_ENTORNO
 
-    LOGGER.info("Paso 4/9: clic fijo en la primera conversación.")
+    LOGGER.info("Paso 4/10: clic fijo en la primera conversación.")
     conversacion = _ejecutar(
         ABRE_CONVERSACION,
         argumentos_hijos,
@@ -541,7 +549,7 @@ def _ejecutar_flujo(
         return EXIT_CONVERSACION
 
     LOGGER.info(
-        "Paso 5/9: pulsando '+' y 'Subir archivos' (espera máxima del '+' %.0f s).",
+        "Paso 5/10: pulsando '+' y 'Subir archivos' (espera máxima del '+' %.0f s).",
         ESPERA_COMER_S,
     )
     adjunto = _ejecutar(
@@ -560,7 +568,7 @@ def _ejecutar_flujo(
         return EXIT_ENTORNO
 
     LOGGER.info(
-        "Paso 6/9: adjuntando snapshot 5 min, enviando prompt y esperando 30 s."
+        "Paso 6/10: adjuntando snapshots 5m/12h, enviando prompt y esperando 30 s."
     )
     envio = _ejecutar(
         ADJUNTA_ENVIA_PROMPT,
@@ -579,8 +587,29 @@ def _ejecutar_flujo(
     if codigo != 0:
         return EXIT_ENTORNO
 
+    datos_envio = _ultimo_json(envio.stdout)
+    rutas_snapshots: list[str] = []
+    archivos_envio = datos_envio.get("archivos")
+    if isinstance(archivos_envio, list):
+        for registro in archivos_envio:
+            if isinstance(registro, dict):
+                ruta = str(registro.get("ruta") or "").strip()
+                if ruta:
+                    rutas_snapshots.append(ruta)
+    if len(rutas_snapshots) >= 2:
+        LOGGER.info(
+            "Snapshots de la corrida para la gráfica: 5m=%s 12h=%s.",
+            rutas_snapshots[0],
+            rutas_snapshots[1],
+        )
+    else:
+        LOGGER.warning(
+            "El paso 6 no informó el par de snapshots; la gráfica resolverá "
+            "el último par disponible."
+        )
+
     LOGGER.info(
-        "Paso 7/9: validando cada 5 s la aparición del micrófono "
+        "Paso 7/10: validando cada 5 s la aparición del micrófono "
         "(espera máxima %.0f s; respaldo OCR tras 2 min; 5 min totales "
         "con los 30 s del paso 6).",
         ESPERA_RESPUESTA_MAX_S,
@@ -602,16 +631,16 @@ def _ejecutar_flujo(
     if codigo != 0:
         return EXIT_ENTORNO
 
-    snapshot = str(_ultimo_json(envio.stdout).get("ruta") or "")
+    snapshot = rutas_snapshots[0] if rutas_snapshots else ""
     if snapshot:
-        LOGGER.info("Snapshot de la corrida para la gráfica: %s.", snapshot)
+        LOGGER.info("Snapshot de la corrida para la bitácora: %s.", snapshot)
     else:
         LOGGER.warning(
-            "El paso 6 no informó la ruta del snapshot; el paso 9 usará el "
-            "último 5 min disponible."
+            "El paso 6 no informó la ruta del snapshot 5m; el paso 9 usará "
+            "el último 5 min disponible."
         )
 
-    LOGGER.info("Paso 8/9: copiando la respuesta desde la fila de acciones.")
+    LOGGER.info("Paso 8/10: copiando la respuesta desde la fila de acciones.")
     copia = _ejecutar(
         COPIA_RESPUESTA,
         argumentos_hijos,
@@ -628,7 +657,7 @@ def _ejecutar_flujo(
         return EXIT_ENTORNO
 
     LOGGER.info(
-        "Paso 9/9: registrando la respuesta y enviando las secciones a Telegram."
+        "Paso 9/10: registrando la respuesta y enviando las secciones a Telegram."
     )
     argumentos_registro = list(argumentos_hijos)
     if snapshot:
@@ -659,8 +688,37 @@ def _ejecutar_flujo(
         _notificar(aviso_parcial)
 
     LOGGER.info(
-        "Fase completada: prompt enviado, respuesta copiada, bitácora escrita "
-        "y secciones enviadas a Telegram (duracion_s=%.2f).",
+        "Paso 10/10: generando en memoria y enviando la gráfica local de "
+        "Bollinger."
+    )
+    argumentos_grafica = list(argumentos_hijos)
+    if len(rutas_snapshots) >= 2:
+        argumentos_grafica += [
+            "--snapshot-5m",
+            rutas_snapshots[0],
+            "--snapshot-12h",
+            rutas_snapshots[1],
+        ]
+    timestamp_proceso = str(datos_registro.get("timestamp_proceso") or "")
+    if timestamp_proceso:
+        argumentos_grafica += ["--timestamp", timestamp_proceso]
+    grafica = _ejecutar(
+        GRAFICA_BOLLINGER,
+        argumentos_grafica,
+        TIMEOUT_GRAFICA_S,
+        "grafica_bollinger_15",
+        deadline=deadline,
+    )
+    if grafica.returncode != 0:
+        LOGGER.error(
+            "La gráfica local falló (codigo=%s).", grafica.returncode
+        )
+        return EXIT_GRAFICA
+    LOGGER.info("Gráfica local generada en memoria y enviada a Telegram.")
+
+    LOGGER.info(
+        "Fase completada: prompt enviado, respuesta copiada, bitácora escrita, "
+        "secciones y gráfica enviadas a Telegram (duracion_s=%.2f).",
         time.perf_counter() - inicio,
     )
     return EXIT_OK
@@ -670,9 +728,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
             "Abre Chrome, valida Gemini, abre TradingBitcoin, entra a la "
-            "primera conversación, adjunta el último snapshot 5 min, envía "
-            "el prompt, espera a que Gemini termine (micrófono visible), copia "
-            "la respuesta y la envía a Telegram."
+            "primera conversación, adjunta los snapshots 5m y 12h, envía el "
+            "prompt, espera a que Gemini termine (micrófono visible), copia "
+            "la respuesta, envía los textos y la gráfica local a Telegram."
         )
     )
     parser.add_argument(

@@ -14,7 +14,21 @@ if str(RAIZ_V2) not in sys.path:
 import registra_envia_respuesta_09 as r  # noqa: E402
 
 
-RESPUESTA_REAL = """```python
+RESPUESTA_REAL = """## Escenario alcista
+
+Texto del escenario alcista con suficiente contenido para la prueba.
+
+## Escenario bajista
+
+Texto del escenario bajista con suficiente contenido para la prueba.
+
+## Conclusión
+
+Confirmación y Selección interna del escenario predominante: alcista.
+"""
+
+
+RESPUESTA_LEGACY_CON_CODIGO = """```python
 import matplotlib.pyplot as plt
 plt.plot([1, 2, 3])
 plt.savefig('chart.png')
@@ -47,6 +61,20 @@ Confirmación bajista y condiciones de invalidación bajista.
 
 
 VARIANTES_ENCABEZADOS = """## 🚀 ESCENARIO ALCISTA
+
+Cuerpo alcista.
+
+## 📉 escenario bajista
+
+Cuerpo bajista.
+
+## 📌 CONCLUSIÓN
+
+Cuerpo de conclusión final.
+"""
+
+
+VARIANTES_LEGACY = """## 🚀 ESCENARIO ALCISTA
 
 Cuerpo alcista.
 
@@ -103,19 +131,35 @@ class TestParserRespuesta(unittest.TestCase):
         self.assertEqual(datos["modo"], "estructurado")
         self.assertTrue(datos["alcista"])
         self.assertTrue(datos["bajista"])
-        self.assertTrue(datos["codigo"])
-        self.assertTrue(datos["continuacion"])
+        self.assertTrue(datos["conclusion"])
         self.assertEqual(datos["faltantes"], [])
-        self.assertIn("Confirmación alcista", str(datos["continuacion"]))
-        self.assertIn("Confirmación bajista", str(datos["continuacion"]))
-        self.assertIn("Selección interna", str(datos["continuacion"]))
+        self.assertNotIn("codigo", datos)
+        self.assertIn("Texto del escenario alcista", str(datos["alcista"]))
+        self.assertIn("Texto del escenario bajista", str(datos["bajista"]))
+        self.assertIn("Confirmación", str(datos["conclusion"]))
+        self.assertIn("Selección interna", str(datos["conclusion"]))
+
+    def test_legacy_sin_codigo_requerido(self) -> None:
+        datos = r.parsear_secciones(RESPUESTA_LEGACY_CON_CODIGO)
+        self.assertEqual(datos["modo"], "estructurado")
+        self.assertEqual(datos["faltantes"], [])
+        self.assertNotIn("codigo", datos)
+        self.assertNotIn("plt.plot", str(datos))
+        self.assertIn("Confirmación alcista", str(datos["conclusion"]))
+        self.assertIn("Confirmación bajista", str(datos["conclusion"]))
+        self.assertIn("Selección interna", str(datos["conclusion"]))
 
     def test_variantes_encabezados(self) -> None:
         datos = r.parsear_secciones(VARIANTES_ENCABEZADOS)
         self.assertEqual(datos["modo"], "estructurado")
         self.assertIn("Cuerpo alcista", str(datos["alcista"]))
         self.assertIn("Cuerpo bajista", str(datos["bajista"]))
-        self.assertIn("Cuerpo de continuación", str(datos["continuacion"]))
+        self.assertIn("Cuerpo de conclusión", str(datos["conclusion"]))
+
+    def test_variantes_legacy_conclusion(self) -> None:
+        datos = r.parsear_secciones(VARIANTES_LEGACY)
+        self.assertEqual(datos["modo"], "estructurado")
+        self.assertIn("Cuerpo de continuación", str(datos["conclusion"]))
 
     def test_sin_encabezados_usa_fallback_narrativa(self) -> None:
         datos = r.parsear_secciones(SIN_ENCABEZADOS)
@@ -125,7 +169,7 @@ class TestParserRespuesta(unittest.TestCase):
         self.assertIn("Más narrativa final", narrativa)
         self.assertNotIn("matplotlib", narrativa)
         self.assertNotIn("salida de consola", narrativa)
-        self.assertIn("plt.plot", str(datos["codigo"]))
+        self.assertNotIn("plt.plot", str(datos))
         self.assertEqual(datos["faltantes"], [])
 
     def test_encabezados_dentro_de_codigo_no_se_parsean(self) -> None:
@@ -139,7 +183,6 @@ class TestParserRespuesta(unittest.TestCase):
         datos = r.parsear_secciones(SOLO_CODIGO)
         self.assertEqual(datos["modo"], "narrativa_completa")
         self.assertEqual(datos["narrativa"], "")
-        self.assertTrue(datos["codigo"])
         self.assertIn("narrativa", datos["faltantes"])
 
     def test_estructura_parcial(self) -> None:
@@ -147,9 +190,10 @@ class TestParserRespuesta(unittest.TestCase):
         self.assertEqual(datos["modo"], "estructurado")
         self.assertTrue(datos["alcista"])
         self.assertEqual(datos["bajista"], "")
-        self.assertEqual(datos["continuacion"], "")
+        self.assertEqual(datos["conclusion"], "")
         self.assertIn("bajista", datos["faltantes"])
-        self.assertIn("codigo", datos["faltantes"])
+        self.assertIn("conclusion", datos["faltantes"])
+        self.assertNotIn("codigo", datos["faltantes"])
 
     def test_bitacora_solo_texto_y_timestamp(self) -> None:
         datos = r.parsear_secciones(RESPUESTA_REAL)
