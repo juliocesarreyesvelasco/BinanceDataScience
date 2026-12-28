@@ -1,4 +1,4 @@
-"""grafica_bollinger_15.py: Genera en memoria y envía la gráfica local.
+"""grafica_bollinger_15.py: Genera, guarda y envía la gráfica local.
 
 Lee los dos snapshots de la corrida (velas de 5 min y de 12 h), calcula las
 Bandas de Bollinger (20, 2) en 5m, 30m (resample desde 5m) y 12h, y renderiza
@@ -7,8 +7,10 @@ relleno, velas 5m al frente, BB 30m/12h en escalón y tabla resumen dibujada
 dentro de la imagen. Todo se procesa localmente en CPU con pandas/matplotlib;
 no se ejecuta código de Gemini.
 
-La imagen se envía como bytes a Telegram sin escribirla en disco, salvo que se
-indique `--no-enviar`. El timestamp solo da nombre al adjunto en Telegram.
+La imagen se guarda en `outputs/imagenes/<timestamp>.png` y se envía como
+bytes a Telegram, salvo que se indique `--no-enviar` (en ese caso solo se
+guarda en disco). El timestamp da nombre tanto al archivo como al adjunto en
+Telegram.
 
 Uso:
     venv/bin/python gemini_screen_control_v2/grafica_bollinger_15.py \
@@ -56,6 +58,7 @@ LOGGER_BASE = "gemini_screen_control_v2.grafica_bollinger"
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
+IMAGENES_DIR = PROJECT_ROOT / "outputs" / "imagenes"
 PATRON_SNAPSHOT = re.compile(r"^Bitcoin_(\d{4}_\d{4})_(5|720)\.csv$")
 SUFIJO_SNAPSHOT_5M = "5"
 SUFIJO_SNAPSHOT_12H = "720"
@@ -700,6 +703,23 @@ def construir_grafica(
     }
 
 
+def guardar_imagen(imagen: bytes, nombre: str, directorio: Path | None = None) -> Path:
+    """Guarda la gráfica en disco y devuelve su ruta final."""
+    destino_dir = directorio or IMAGENES_DIR
+    ruta = destino_dir / nombre
+    try:
+        destino_dir.mkdir(parents=True, exist_ok=True)
+        temporal = ruta.with_name(f".{ruta.name}.tmp")
+        temporal.write_bytes(imagen)
+        temporal.replace(ruta)
+    except OSError as exc:
+        raise ErrorPaso(
+            f"No se pudo guardar la gráfica {nombre} en {destino_dir}: {exc}",
+            EXIT_GRAFICA,
+        ) from exc
+    return ruta
+
+
 def _credenciales_telegram(chat_id: str | None) -> tuple[str, str]:
     load_dotenv(PROJECT_ROOT / ".env")
     token = os.environ.get(VARIABLE_TELEGRAM_TOKEN, "").strip()
@@ -770,6 +790,10 @@ def procesar(
         resultado["resumen"],
     )
 
+    ruta_imagen = guardar_imagen(imagen_bytes, nombre_imagen)
+    resultado["ruta_imagen"] = str(ruta_imagen)
+    LOGGER.info("Gráfica guardada en disco: ruta=%s.", ruta_imagen)
+
     if no_enviar:
         resultado["enviado"] = False
         resultado["telegram"] = "omitido"
@@ -797,8 +821,9 @@ def procesar(
 def main() -> int:
     parser = argparse.ArgumentParser(
         description=(
-            "Genera en memoria la gráfica de Bandas de Bollinger 5m/30m/12h a "
-            "partir de los snapshots 5m y 12h, y envía sus bytes a Telegram."
+            "Genera la gráfica de Bandas de Bollinger 5m/30m/12h a partir de "
+            "los snapshots 5m y 12h, la guarda en outputs/imagenes y envía sus "
+            "bytes a Telegram."
         )
     )
     parser.add_argument("--snapshot-5m", help="Ruta del snapshot de 5 minutos.")
@@ -817,7 +842,7 @@ def main() -> int:
     parser.add_argument(
         "--no-enviar",
         action="store_true",
-        help="Solo genera la gráfica; no la envía a Telegram.",
+        help="Genera y guarda la gráfica; no la envía a Telegram.",
     )
     parser.add_argument(
         "--debug",
@@ -854,6 +879,7 @@ def main() -> int:
 
     print(
         f"[GRAFICA] imagen={resultado['nombre_imagen']} "
+        f"ruta={resultado['ruta_imagen']} "
         f"bytes={resultado['bytes_imagen']} "
         f"telegram={resultado['telegram']}.",
         flush=True,

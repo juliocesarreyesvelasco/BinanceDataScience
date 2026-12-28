@@ -23,8 +23,8 @@ Flujo:
    `outputs/bitacora_gemini.md`, separa alcista, bajista y conclusión, y envía
    los textos a Telegram.
 10. Ejecuta `grafica_bollinger_15.py`, que lee ambos snapshots en CPU, genera
-    en memoria la gráfica local de Bandas de Bollinger 5m/30m/12h y envía sus
-    bytes a Telegram sin escribir la imagen en disco.
+    la gráfica local de Bandas de Bollinger 5m/30m/12h, la guarda en
+    `outputs/imagenes` y envía sus bytes a Telegram.
 11. Se detiene en el primer fallo y propaga un código distinto de cero.
 12. Al terminar (éxito, fallo o timeout) cierra la pestaña actual de
     Chrome/Gemini mediante `cierre_chrome_12.py`; si Ctrl+W no basta, fuerza
@@ -688,8 +688,8 @@ def _ejecutar_flujo(
         _notificar(aviso_parcial)
 
     LOGGER.info(
-        "Paso 10/10: generando en memoria y enviando la gráfica local de "
-        "Bollinger."
+        "Paso 10/10: generando, guardando en outputs/imagenes y enviando la "
+        "gráfica local de Bollinger."
     )
     argumentos_grafica = list(argumentos_hijos)
     if len(rutas_snapshots) >= 2:
@@ -714,7 +714,10 @@ def _ejecutar_flujo(
             "La gráfica local falló (codigo=%s).", grafica.returncode
         )
         return EXIT_GRAFICA
-    LOGGER.info("Gráfica local generada en memoria y enviada a Telegram.")
+    LOGGER.info(
+        "Gráfica local generada, guardada en outputs/imagenes y enviada a "
+        "Telegram."
+    )
 
     LOGGER.info(
         "Fase completada: prompt enviado, respuesta copiada, bitácora escrita, "

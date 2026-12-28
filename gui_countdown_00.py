@@ -1,8 +1,9 @@
-"""gui_countdown_00.py: Cuenta regresiva de inicio con tres acciones.
+"""gui_countdown_00.py: Cuenta regresiva de inicio con cuatro acciones.
 
 Botones:
 - Solo descarga: ingesta y snapshots, sin Gemini (`--sin-gemini`).
 - Descarga + Gemini: ingesta y después el flujo de pantalla de Gemini.
+- Descarga + Gráfica: ingesta y envío de la gráfica local a Telegram, sin Gemini.
 - Cancelar: no ejecuta nada.
 
 La cuenta regresiva ejecuta "Descarga + Gemini" si nadie responde. El launcher
@@ -21,6 +22,7 @@ CODIGO_SOLO_DESCARGA = 0      # Botón "Solo descarga".
 CODIGO_CANCELAR = 1           # Botón "Cancelar" o cierre de ventana.
 CODIGO_DESCARGA_GEMINI = 2    # Botón "Descarga + Gemini" o timeout.
 CODIGO_ERROR_GRAFICO = 3      # Fallo de Tkinter: el launcher usa solo descarga.
+CODIGO_DESCARGA_GRAFICA = 4   # Botón "Descarga + Gráfica" (sin Gemini).
 SEGUNDOS_CUENTA = 10
 
 
@@ -64,7 +66,7 @@ class CuentaRegresivaApp:
 
         mon = obtener_geometria_pantalla_principal()
 
-        ancho_ventana = 920
+        ancho_ventana = 1060
         alto_ventana = 390
         pos_x = mon["x"] + int((mon["w"] / 2) - (ancho_ventana / 2))
         pos_y = mon["y"] + int((mon["h"] / 2) - (alto_ventana / 2))
@@ -136,6 +138,20 @@ class CuentaRegresivaApp:
         )
         btn_gemini.pack(side=tk.LEFT, padx=8)
 
+        btn_grafica = tk.Button(
+            frame_btn,
+            text="Descarga + Gráfica\n(solo BTC · sin Gemini)",
+            font=("Arial", 11, "bold"),
+            bg="#6a1b9a",
+            fg="white",
+            cursor="hand2",
+            width=22,
+            height=2,
+            relief="flat",
+            command=self.descarga_grafica,
+        )
+        btn_grafica.pack(side=tk.LEFT, padx=8)
+
         btn_cancelar = tk.Button(
             frame_btn,
             text="Cancelar\nProceso",
@@ -173,6 +189,10 @@ class CuentaRegresivaApp:
     def descarga_gemini(self):
         print("[GUI_COUNTDOWN] Acción elegida: descarga + Gemini.")
         self._cerrar(CODIGO_DESCARGA_GEMINI)
+
+    def descarga_grafica(self):
+        print("[GUI_COUNTDOWN] Acción elegida: descarga + gráfica (sin Gemini).")
+        self._cerrar(CODIGO_DESCARGA_GRAFICA)
 
     def cancelar(self):
         print("[GUI_COUNTDOWN] Acción elegida: cancelar.")

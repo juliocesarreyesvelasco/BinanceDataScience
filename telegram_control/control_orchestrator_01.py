@@ -33,12 +33,22 @@ MODES = {
         "label": "descarga + Gemini (BTC)",
         "flags": ["--symbols", "BTCUSDT", "--forzar-gemini"],
     },
+    "grafica": {
+        "label": "descarga + gráfica (BTC)",
+        "flags": [
+            "--symbols",
+            "BTCUSDT",
+            "--sin-gemini",
+            "--enviar-grafica",
+        ],
+    },
 }
 
 # Códigos del orquestador maestro: permiten distinguir descarga de Gemini.
 EXIT_DESCARGA_OK = 0
 EXIT_GEMINI_OK = 20
 EXIT_GEMINI_OMITIDO = 21
+EXIT_GRAFICA_FALLO = 22
 
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 

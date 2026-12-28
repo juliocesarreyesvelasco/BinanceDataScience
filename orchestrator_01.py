@@ -43,6 +43,7 @@ GEMINI_DIR = BASE_DIR / "gemini_screen_control_v2"
 GEMINI_SCRIPT = GEMINI_DIR / "suborquestador_00.py"
 GEMINI_CIERRE = GEMINI_DIR / "cierre_chrome_12.py"
 NOTIFICA_TELEGRAM = GEMINI_DIR / "notifica_telegram_13.py"
+GRAFICA_SCRIPT = GEMINI_DIR / "grafica_bollinger_15.py"
 GEMINI_PYTHON = BASE_DIR / "venv" / "bin" / "python"
 SNAPSHOT_DIR_BTC = BASE_DIR / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
@@ -55,10 +56,12 @@ HORAS_ALTS = frozenset({10, 18})
 ESPERA_GEMINI_S = 2400.0
 TIMEOUT_CIERRE_S = 60.0
 TIMEOUT_NOTIFICA_S = 40.0
+TIMEOUT_GRAFICA_S = 180.0
 GRACIA_TERMINACION_GRUPO_S = 10.0
 EXIT_DESCARGA_OK = 0
 EXIT_GEMINI_OK = 20
 EXIT_GEMINI_OMITIDO = 21
+EXIT_GRAFICA_FALLO = 22
 EXIT_TIMEOUT_GEMINI = 124
 EXIT_GEMINI_NO_DISPONIBLE = 125
 
@@ -378,6 +381,104 @@ def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
     return 0
 
 
+def _snapshot_12h_emparejado(snapshot_5m: Path) -> Path | None:
+    """Devuelve el snapshot 12h de la misma corrida que `snapshot_5m`."""
+    sufijo = "_5.csv"
+    if not snapshot_5m.name.endswith(sufijo):
+        return None
+    candidato = snapshot_5m.with_name(
+        snapshot_5m.name[: -len(sufijo)] + "_720.csv"
+    )
+    return candidato if candidato.is_file() else None
+
+
+def _ejecutar_grafica(logger, snapshot: Path) -> int:
+    """Genera y envía la gráfica local de Bollinger sin abrir Gemini/Chrome."""
+    if not GRAFICA_SCRIPT.exists():
+        logger.error(
+            "[MAIN] No existe el generador de gráfica: %s", GRAFICA_SCRIPT
+        )
+        return EXIT_GRAFICA_FALLO
+
+    comando = [str(_python_pipeline()), str(GRAFICA_SCRIPT)]
+    snapshot_12h = _snapshot_12h_emparejado(snapshot)
+    if snapshot_12h is not None:
+        comando += [
+            "--snapshot-5m",
+            str(snapshot),
+            "--snapshot-12h",
+            str(snapshot_12h),
+        ]
+    logger.info(
+        "[MAIN] Etapa gráfica: snapshot_5m=%s snapshot_12h=%s comando=%s",
+        snapshot.name,
+        snapshot_12h.name if snapshot_12h else "(auto)",
+        " ".join(comando),
+    )
+    inicio = time.perf_counter()
+    try:
+        resultado = _ejecutar_en_grupo(
+            comando,
+            logger,
+            TIMEOUT_GRAFICA_S,
+            "grafica_bollinger_15",
+            capturar=True,
+            cwd=BASE_DIR,
+        )
+    except subprocess.TimeoutExpired:
+        logger.error(
+            "[MAIN] La gráfica local excedió %.0f s; se aborta.",
+            TIMEOUT_GRAFICA_S,
+        )
+        return EXIT_GRAFICA_FALLO
+    except Exception:
+        logger.exception("[MAIN] No se pudo ejecutar la gráfica local.")
+        return EXIT_GRAFICA_FALLO
+    duracion = time.perf_counter() - inicio
+    if resultado.returncode != 0:
+        salida = (resultado.stderr or resultado.stdout or "").strip()
+        logger.error(
+            "[MAIN] La gráfica local falló: código=%s duracion_s=%.2f salida=%s",
+            resultado.returncode,
+            duracion,
+            salida or "(sin salida)",
+        )
+        return EXIT_GRAFICA_FALLO
+    logger.info(
+        "[MAIN] Gráfica local generada y enviada a Telegram: duracion_s=%.2f.",
+        duracion,
+    )
+    return 0
+
+
+def _ejecutar_etapa_grafica(
+    logger,
+    inicio_wall: float,
+    btc_procesado: bool,
+    exportar: bool,
+) -> int:
+    """Descarga + gráfica local; no envía nada si la descarga no sirvió."""
+    if not exportar:
+        logger.warning(
+            "[MAIN] Gráfica omitida: --sin-export no genera snapshots nuevos."
+        )
+        return EXIT_GRAFICA_FALLO
+    if not btc_procesado:
+        logger.warning(
+            "[MAIN] Gráfica omitida: %s no se procesó correctamente en esta corrida.",
+            SIMBOLO_SNAPSHOT,
+        )
+        return EXIT_GRAFICA_FALLO
+    snapshot = _snapshot_5m_fresco(inicio_wall, logger)
+    if snapshot is None:
+        logger.warning(
+            "[MAIN] Gráfica omitida: no hay snapshot 5m fresco de BTC en %s.",
+            SNAPSHOT_DIR_BTC,
+        )
+        return EXIT_GRAFICA_FALLO
+    return _ejecutar_grafica(logger, snapshot)
+
+
 def _resumen_ingesta_parcial(resultado) -> str:
     """Resume fallos de símbolos o sentimiento incompleto para Telegram."""
     partes: list[str] = []
@@ -506,13 +607,20 @@ def _ejecutar_etapa_gemini(
     return EXIT_GEMINI_OK
 
 
-def _registrar_fin(logger, codigo_salida: int, inicio_pipeline: float) -> None:
+def _registrar_fin(
+    logger,
+    codigo_salida: int,
+    inicio_pipeline: float,
+    con_grafica: bool = False,
+) -> None:
     if codigo_salida == EXIT_GEMINI_OK:
         mensaje_fin = "=== FIN DE PIPELINE: descarga + Gemini completados ==="
     elif codigo_salida == EXIT_GEMINI_OMITIDO:
         mensaje_fin = (
             "=== FIN DE PIPELINE: descarga completada; Gemini no se ejecutó ==="
         )
+    elif con_grafica:
+        mensaje_fin = "=== FIN DE PIPELINE: descarga + gráfica completadas ==="
     else:
         mensaje_fin = "=== FIN DE PIPELINE: descarga completada (sin Gemini) ==="
     logger.info(
@@ -563,6 +671,15 @@ def main():
         ),
     )
     parser.add_argument(
+        "--enviar-grafica",
+        dest="enviar_grafica",
+        action="store_true",
+        help=(
+            "Tras la ingesta exitosa, genera y envía la gráfica local de "
+            "Bollinger por Telegram (usar junto con --sin-gemini)"
+        ),
+    )
+    parser.add_argument(
         "--timer",
         action="store_true",
         help=(
@@ -574,6 +691,16 @@ def main():
 
     logger = logger_orquestador()
     etl_logger = logger_ingesta()
+    if args.enviar_grafica and args.gemini:
+        logger.error(
+            "[MAIN] Argumentos inválidos: --enviar-grafica requiere --sin-gemini."
+        )
+        print(
+            "[ERROR] --enviar-grafica requiere --sin-gemini.",
+            file=sys.stderr,
+            flush=True,
+        )
+        raise SystemExit(2)
     try:
         simbolos = _resolver_simbolos(args)
     except ValueError as exc:
@@ -586,8 +713,8 @@ def main():
     logger.info("=== INICIO DE PIPELINE ===")
     logger.info(
         "[MAIN] Configuración: pid=%s cwd=%s argv=%s symbols=%s data_dir=%s "
-        "exportar=%s gemini=%s forzar_gemini=%s timeout_gemini_s=%.0f "
-        "python=%s.",
+        "exportar=%s gemini=%s forzar_gemini=%s enviar_grafica=%s "
+        "timeout_gemini_s=%.0f python=%s.",
         os.getpid(),
         Path.cwd(),
         sys.argv,
@@ -596,6 +723,7 @@ def main():
         args.exportar,
         args.gemini,
         args.forzar_gemini,
+        args.enviar_grafica,
         args.timeout_gemini,
         sys.executable,
     )
@@ -636,19 +764,29 @@ def main():
             _notificar_telegram(logger, aviso)
 
     btc_procesado = SIMBOLO_SNAPSHOT in resultado.simbolos_procesados
-    codigo_salida = _ejecutar_etapa_gemini(
-        args,
-        logger,
-        inicio_wall,
-        inicio,
-        simbolos,
-        btc_procesado=btc_procesado,
-    )
-    # Un fallo de Gemini ya fue registrado; no se emite el cierre de éxito.
+    if args.enviar_grafica:
+        codigo_salida = _ejecutar_etapa_grafica(
+            logger,
+            inicio_wall,
+            btc_procesado=btc_procesado,
+            exportar=args.exportar,
+        )
+    else:
+        codigo_salida = _ejecutar_etapa_gemini(
+            args,
+            logger,
+            inicio_wall,
+            inicio,
+            simbolos,
+            btc_procesado=btc_procesado,
+        )
+    # Un fallo de Gemini o de la gráfica ya fue registrado; no se emite el cierre de éxito.
     if codigo_salida not in (EXIT_DESCARGA_OK, EXIT_GEMINI_OK, EXIT_GEMINI_OMITIDO):
         raise SystemExit(codigo_salida)
 
-    _registrar_fin(logger, codigo_salida, inicio)
+    _registrar_fin(
+        logger, codigo_salida, inicio, con_grafica=args.enviar_grafica
+    )
     raise SystemExit(codigo_salida)
 
 

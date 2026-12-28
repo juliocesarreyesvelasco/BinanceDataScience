@@ -9,7 +9,7 @@ Se ejecuta después de `copia_respuesta_08.py`:
    Si no se reconoce ningún encabezado narrativo, usa la narrativa completa
    como respaldo (`modo=narrativa_completa`) en lugar de perder la respuesta.
 4. Envía a Telegram lo disponible en orden: alcista, bajista y conclusión (o
-   narrativa de respaldo). La gráfica se genera localmente en memoria después,
+   narrativa de respaldo). La gráfica se genera y guarda localmente después,
    en `grafica_bollinger_15.py`, a partir de los dos snapshots de la corrida.
 
 Uso:

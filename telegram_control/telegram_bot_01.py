@@ -19,6 +19,7 @@ from control_orchestrator_01 import (
     EXIT_DESCARGA_OK,
     EXIT_GEMINI_OK,
     EXIT_GEMINI_OMITIDO,
+    EXIT_GRAFICA_FALLO,
     MODES,
     JobManager,
     configurar_logging_telegram,
@@ -43,11 +44,13 @@ except ValueError as exc:
 
 BTN_INGEST = "📥 Solo descarga BTC"
 BTN_GEMINI = "🚀 Descarga + Gemini"
+BTN_GRAFICA = "📊 Descarga + Gráfica"
 
 MENU = ReplyKeyboardMarkup(
     [
         [KeyboardButton(BTN_INGEST)],
         [KeyboardButton(BTN_GEMINI)],
+        [KeyboardButton(BTN_GRAFICA)],
     ],
     resize_keyboard=True,
     is_persistent=True,
@@ -110,12 +113,19 @@ async def _watch_job(mensaje, mode: str) -> None:
                 f"⚠️ Descarga completada en {duracion}, pero Gemini no se "
                 "ejecutó."
             )
+        elif mode == "grafica":
+            texto = f"✅ Descarga + gráfica completada en {duracion}."
         else:
             texto = f"✅ Solo descarga BTC completada en {duracion}."
     elif result.returncode == EXIT_GEMINI_OMITIDO:
         texto = (
             f"⚠️ Descarga completada en {duracion}; Gemini no se ejecutó "
             "(pantalla bloqueada o sin snapshot disponible)."
+        )
+    elif result.returncode == EXIT_GRAFICA_FALLO:
+        texto = (
+            f"⚠️ Descarga completada en {duracion}, pero la gráfica no se "
+            "pudo generar o enviar."
         )
     else:
         texto = (
@@ -148,6 +158,10 @@ async def on_gemini(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _start_job(update, context, "gemini")
 
 
+async def on_grafica(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await _start_job(update, context, "grafica")
+
+
 async def _post_init(application: Application) -> None:
     try:
         await application.bot.send_message(
@@ -170,6 +184,7 @@ def main() -> int:
     application.add_handler(CommandHandler("estado", cmd_estado, filters=chat_filter))
     application.add_handler(MessageHandler(filters.Text([BTN_INGEST]) & chat_filter, on_ingest))
     application.add_handler(MessageHandler(filters.Text([BTN_GEMINI]) & chat_filter, on_gemini))
+    application.add_handler(MessageHandler(filters.Text([BTN_GRAFICA]) & chat_filter, on_grafica))
 
     LOGGER.info("Bot de control iniciado; escuchando en long polling.")
     application.run_polling(allowed_updates=Update.ALL_TYPES, drop_pending_updates=True)

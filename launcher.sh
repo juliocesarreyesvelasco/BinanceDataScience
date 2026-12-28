@@ -102,6 +102,10 @@ elif [ -n "$DISPLAY" ] && xset q >/dev/null 2>&1; then
             echo "[INFO] Modo elegido: descarga + Gemini (solo BTCUSDT)."
             GEMINI_FLAGS=(--forzar-gemini)
             ;;
+        4)
+            echo "[INFO] Modo elegido: descarga + gráfica (solo BTCUSDT, sin Gemini)."
+            GEMINI_FLAGS=(--sin-gemini --enviar-grafica)
+            ;;
         1)
             echo "[INFO] Proceso cancelado por el usuario desde la interfaz gráfica."
             exit 0
@@ -143,6 +147,10 @@ case "$EXIT_CODE" in
         ;;
     21)
         echo "[WARN] Descarga completada; Gemini no se ejecutó."
+        exit 0
+        ;;
+    22)
+        echo "[WARN] Descarga completada; la gráfica no se pudo generar o enviar."
         exit 0
         ;;
     *)

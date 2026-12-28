@@ -156,12 +156,17 @@ class TestProcesarYResolver(unittest.TestCase):
         self.ruta_12h = self.tmp / "Bitcoin_2812_2000_720.csv"
         _crear_csv_5m(self.ruta_5m)
         _crear_csv_12h(self.ruta_12h)
+        self.imagenes_dir = self.tmp / "imagenes"
+        self._patch_imagenes = mock.patch.object(
+            g, "IMAGENES_DIR", self.imagenes_dir
+        )
+        self._patch_imagenes.start()
 
     def tearDown(self) -> None:
+        self._patch_imagenes.stop()
         self._tmp.cleanup()
 
-    def test_no_enviar_genera_en_memoria_sin_telegram(self) -> None:
-        antes = set(self.tmp.iterdir())
+    def test_no_enviar_guarda_en_disco_sin_telegram(self) -> None:
         resultado = g.procesar(
             str(self.ruta_5m),
             str(self.ruta_12h),
@@ -169,11 +174,16 @@ class TestProcesarYResolver(unittest.TestCase):
             None,
             no_enviar=True,
         )
-        self.assertEqual(set(self.tmp.iterdir()), antes)
         self.assertFalse(resultado["enviado"])
         self.assertEqual(resultado["telegram"], "omitido")
         self.assertEqual(resultado["timestamp_proceso"], "2026-12-28T20:05:00-06:00")
         self.assertEqual(resultado["nombre_imagen"], "2026-12-28_20-05-00.png")
+        ruta_guardada = Path(resultado["ruta_imagen"])
+        self.assertEqual(ruta_guardada, self.imagenes_dir / "2026-12-28_20-05-00.png")
+        self.assertTrue(ruta_guardada.is_file())
+        contenido = ruta_guardada.read_bytes()
+        self.assertTrue(contenido.startswith(b"\x89PNG\r\n\x1a\n"))
+        self.assertEqual(len(contenido), resultado["bytes_imagen"])
         self.assertGreater(resultado["bytes_imagen"], 10_000)
         self.assertNotIn("imagen_bytes", resultado)
 
@@ -187,6 +197,7 @@ class TestProcesarYResolver(unittest.TestCase):
         )
         serializado = json.dumps(resultado, ensure_ascii=False)
         self.assertIn("2026-12-28_20-05-00.png", serializado)
+        self.assertIn(str(self.imagenes_dir), serializado)
         self.assertNotIn("imagen_bytes", serializado)
 
     def test_solo_un_snapshot_falla_con_codigo_2(self) -> None:
@@ -224,8 +235,7 @@ class TestProcesarYResolver(unittest.TestCase):
                 )
         self.assertEqual(ctx.exception.codigo, g.EXIT_TELEGRAM)
 
-    def test_envio_telegram_ok(self) -> None:
-        antes = set(self.tmp.iterdir())
+    def test_envio_telegram_ok_y_guarda_imagen(self) -> None:
         with (
             mock.patch.object(g, "_credenciales_telegram", return_value=("tok", "chat")),
             mock.patch.object(g, "enviar_imagen", return_value=True) as enviar,
@@ -239,13 +249,32 @@ class TestProcesarYResolver(unittest.TestCase):
             )
         self.assertTrue(resultado["enviado"])
         self.assertEqual(resultado["telegram"], "enviado")
-        self.assertEqual(set(self.tmp.iterdir()), antes)
         enviar.assert_called_once()
         args = enviar.call_args.args
         self.assertIsInstance(args[0], bytes)
         self.assertTrue(args[0].startswith(b"\x89PNG\r\n\x1a\n"))
         self.assertEqual(args[1], "2026-12-28_20-05-00.png")
         self.assertEqual(args[2:], ("tok", "chat"))
+        ruta_guardada = Path(resultado["ruta_imagen"])
+        self.assertEqual(ruta_guardada, self.imagenes_dir / args[1])
+        self.assertEqual(ruta_guardada.read_bytes(), args[0])
+
+    def test_fallo_guardado_no_envia_a_telegram(self) -> None:
+        self.imagenes_dir.write_text("bloquea mkdir", encoding="utf-8")
+        with (
+            mock.patch.object(g, "_credenciales_telegram", return_value=("tok", "chat")),
+            mock.patch.object(g, "enviar_imagen", return_value=True) as enviar,
+        ):
+            with self.assertRaises(g.ErrorPaso) as ctx:
+                g.procesar(
+                    str(self.ruta_5m),
+                    str(self.ruta_12h),
+                    "2026-12-28T20:05:00-06:00",
+                    None,
+                    no_enviar=False,
+                )
+        self.assertEqual(ctx.exception.codigo, g.EXIT_GRAFICA)
+        enviar.assert_not_called()
 
     def test_enviar_imagen_manda_bytes_en_memoria(self) -> None:
         respuesta = mock.Mock(status_code=200)
