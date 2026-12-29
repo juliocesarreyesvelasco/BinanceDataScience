@@ -1,4 +1,4 @@
-"""grafica_bollinger_15.py: Genera, guarda y envía la gráfica local.
+"""envia_grafica_telegram_14.py: Genera, guarda y envía la gráfica local.
 
 Lee los dos snapshots de la corrida (velas de 5 min y de 12 h), calcula las
 Bandas de Bollinger (20, 2) en 5m, 30m (resample desde 5m) y 12h, y renderiza
@@ -7,13 +7,13 @@ relleno, velas 5m al frente, BB 30m/12h en escalón y tabla resumen dibujada
 dentro de la imagen. Todo se procesa localmente en CPU con pandas/matplotlib;
 no se ejecuta código de Gemini.
 
-La imagen se guarda en `outputs/imagenes/<timestamp>.png` y se envía como
+La imagen se guarda en `outputs/imagenes/dd_mm_yyyy_hh_mm.png` y se envía como
 bytes a Telegram, salvo que se indique `--no-enviar` (en ese caso solo se
 guarda en disco). El timestamp da nombre tanto al archivo como al adjunto en
 Telegram.
 
 Uso:
-    venv/bin/python gemini_screen_control_v2/grafica_bollinger_15.py \
+    venv/bin/python gemini_screen_control_v2/envia_grafica_telegram_14.py \
         --snapshot-5m RUTA_5M --snapshot-12h RUTA_12H \
         [--timestamp ISO] [--chat-id ID] [--no-enviar] [--debug]
 
@@ -48,13 +48,12 @@ import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 import requests  # noqa: E402
 from dotenv import load_dotenv  # noqa: E402
-from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.patches import Rectangle  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = PROJECT_ROOT / "logs"
 GEMINI_LOG = LOG_DIR / "gemini.log"
-LOGGER_BASE = "gemini_screen_control_v2.grafica_bollinger"
+LOGGER_BASE = "gemini_screen_control_v2.envia_grafica_telegram"
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
@@ -223,7 +222,7 @@ def _parsear_timestamp_proceso(valor: str | None) -> datetime:
 
 
 def nombre_imagen_proceso(momento: datetime) -> str:
-    return f"{momento.strftime('%Y-%m-%d_%H-%M-%S')}.png"
+    return f"{momento.strftime('%d_%m_%Y_%H_%M')}.png"
 
 
 def _convertir_a_cdmx_naive(serie: pd.Series, origen_utc: bool) -> pd.Series:
@@ -449,8 +448,7 @@ def _dibujar_grafica(
                 body_h,
                 facecolor=fill_col,
                 alpha=0.22,
-                edgecolor=edge_col,
-                linewidth=2.0,
+                edgecolor="none",
                 zorder=2,
             )
         )
@@ -513,7 +511,7 @@ def _dibujar_grafica(
         df_plot["bb_5m_mid"],
         color="#2563eb",
         lw=1.2,
-        ls="--",
+        ls=":",
         zorder=7,
     )
     ax.plot(
@@ -539,6 +537,7 @@ def _dibujar_grafica(
         df_plot["bb_30m_mid"],
         color="#d97706",
         lw=1.55,
+        ls=":",
         drawstyle="steps-post",
         zorder=8,
     )
@@ -547,7 +546,6 @@ def _dibujar_grafica(
         df_plot["bb_30m_upper"],
         color="#f59e0b",
         lw=1.15,
-        ls="-.",
         drawstyle="steps-post",
         zorder=8,
     )
@@ -556,7 +554,6 @@ def _dibujar_grafica(
         df_plot["bb_30m_lower"],
         color="#f59e0b",
         lw=1.15,
-        ls="-.",
         drawstyle="steps-post",
         zorder=8,
     )
@@ -565,73 +562,36 @@ def _dibujar_grafica(
     ax.plot(
         df_plot["dt"],
         df_plot["bb_12h_mid"],
-        color="#7c3aed",
-        lw=1.9,
+        color="#ec4899",
+        lw=2.6,
+        ls=":",
         drawstyle="steps-post",
         zorder=9,
     )
     ax.plot(
         df_plot["dt"],
         df_plot["bb_12h_upper"],
-        color="#8b5cf6",
-        lw=1.35,
-        ls=":",
+        color="#f472b6",
+        lw=2.3,
         drawstyle="steps-post",
         zorder=9,
     )
     ax.plot(
         df_plot["dt"],
         df_plot["bb_12h_lower"],
-        color="#8b5cf6",
-        lw=1.35,
-        ls=":",
+        color="#f472b6",
+        lw=2.3,
         drawstyle="steps-post",
         zorder=9,
-    )
-
-    legend_elements = [
-        Line2D([0], [0], color="#16a34a", lw=4, label="Velas 5m Alcista / Bajista"),
-        Rectangle(
-            (0, 0),
-            1,
-            1,
-            facecolor="#86efac",
-            edgecolor="#15803d",
-            alpha=0.45,
-            lw=2.0,
-            label="Velas 30m OHLC (closed=left)",
-        ),
-        Line2D([0], [0], color="#2563eb", lw=1.2, ls="--", label="BB 5m (20,2) Mid"),
-        Line2D([0], [0], color="#3b82f6", lw=1.0, label="BB 5m Upper/Lower"),
-        Line2D([0], [0], color="#d97706", lw=1.55, label="BB 30m (20,2) Mid"),
-        Line2D(
-            [0],
-            [0],
-            color="#f59e0b",
-            lw=1.15,
-            ls="-.",
-            label="BB 30m Upper/Lower",
-        ),
-        Line2D([0], [0], color="#7c3aed", lw=1.9, label="BB 12h (20,2) Mid"),
-        Line2D([0], [0], color="#8b5cf6", lw=1.35, ls=":", label="BB 12h Upper/Lower"),
-    ]
-    ax.legend(
-        handles=legend_elements,
-        loc="upper center",
-        bbox_to_anchor=(0.5, 1.13),
-        ncol=4,
-        fontsize=9.2,
-        framealpha=0.95,
     )
 
     ax.set_xlim(start_dt, end_dt)
     ax.set_ylim(y_min - pad, y_max + pad)
     ax.set_title(
-        "Bitcoin — Velas 5m + Velas 30m OHLC (closed=left) + "
-        f"BB (20,2) 5m / 30m / 12h (Últimas {WINDOW_HOURS}h)",
+        f"Bitcoin_{end_dt.strftime('%d%m_%H%M')}",
         fontsize=13.5,
         fontweight="bold",
-        pad=46,
+        pad=12,
     )
     ax.set_xlabel("Fecha / Hora local (America/Mexico_City)")
     ax.set_ylabel("Precio (USD)")
@@ -853,7 +813,7 @@ def main() -> int:
     _configurar_logging(logging.DEBUG, consola=args.debug)
 
     LOGGER.info(
-        "===== grafica_bollinger: pid=%s snapshot_5m=%s snapshot_12h=%s "
+        "===== envia_grafica_telegram: pid=%s snapshot_5m=%s snapshot_12h=%s "
         "no_enviar=%s =====",
         os.getpid(),
         args.snapshot_5m,

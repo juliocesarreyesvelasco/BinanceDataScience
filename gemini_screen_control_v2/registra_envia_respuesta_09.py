@@ -10,7 +10,7 @@ Se ejecuta después de `copia_respuesta_08.py`:
    como respaldo (`modo=narrativa_completa`) en lugar de perder la respuesta.
 4. Envía a Telegram lo disponible en orden: alcista, bajista y conclusión (o
    narrativa de respaldo). La gráfica se genera y guarda localmente después,
-   en `grafica_bollinger_15.py`, a partir de los dos snapshots de la corrida.
+   en `envia_grafica_telegram_14.py`, a partir de los dos snapshots de la corrida.
 
 Uso:
     venv/bin/python gemini_screen_control_v2/registra_envia_respuesta_09.py \

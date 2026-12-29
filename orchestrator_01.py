@@ -43,7 +43,7 @@ GEMINI_DIR = BASE_DIR / "gemini_screen_control_v2"
 GEMINI_SCRIPT = GEMINI_DIR / "suborquestador_00.py"
 GEMINI_CIERRE = GEMINI_DIR / "cierre_chrome_12.py"
 NOTIFICA_TELEGRAM = GEMINI_DIR / "notifica_telegram_13.py"
-GRAFICA_SCRIPT = GEMINI_DIR / "grafica_bollinger_15.py"
+GRAFICA_SCRIPT = GEMINI_DIR / "envia_grafica_telegram_14.py"
 GEMINI_PYTHON = BASE_DIR / "venv" / "bin" / "python"
 SNAPSHOT_DIR_BTC = BASE_DIR / "outputs" / "btcusdt"
 PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
@@ -267,7 +267,11 @@ def _ejecutar_en_grupo(
         "start_new_session": True,
     }
     if capturar:
-        kwargs.update(capture_output=True, text=True)
+        kwargs.update(
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
     proceso = subprocess.Popen(comando, **kwargs)
     try:
         stdout, stderr = proceso.communicate(timeout=timeout_s)
@@ -421,7 +425,7 @@ def _ejecutar_grafica(logger, snapshot: Path) -> int:
             comando,
             logger,
             TIMEOUT_GRAFICA_S,
-            "grafica_bollinger_15",
+            "envia_grafica_telegram_14",
             capturar=True,
             cwd=BASE_DIR,
         )

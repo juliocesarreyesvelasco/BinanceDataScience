@@ -22,7 +22,7 @@ Flujo:
 9. Ejecuta `registra_envia_respuesta_09.py`, que guarda la respuesta en
    `outputs/bitacora_gemini.md`, separa alcista, bajista y conclusión, y envía
    los textos a Telegram.
-10. Ejecuta `grafica_bollinger_15.py`, que lee ambos snapshots en CPU, genera
+10. Ejecuta `envia_grafica_telegram_14.py`, que lee ambos snapshots en CPU, genera
     la gráfica local de Bandas de Bollinger 5m/30m/12h, la guarda en
     `outputs/imagenes` y envía sus bytes a Telegram.
 11. Se detiene en el primer fallo y propaga un código distinto de cero.
@@ -96,7 +96,7 @@ ADJUNTA_ENVIA_PROMPT = BASE_DIR / "adjunta_envia_prompt_06.py"
 VALIDA_MICROFONO = BASE_DIR / "valida_microfono_07.py"
 COPIA_RESPUESTA = BASE_DIR / "copia_respuesta_08.py"
 REGISTRA_ENVIA = BASE_DIR / "registra_envia_respuesta_09.py"
-GRAFICA_BOLLINGER = BASE_DIR / "grafica_bollinger_15.py"
+GRAFICA_BOLLINGER = BASE_DIR / "envia_grafica_telegram_14.py"
 CIERRE_CHROME = BASE_DIR / "cierre_chrome_12.py"
 NOTIFICA_TELEGRAM = BASE_DIR / "notifica_telegram_13.py"
 PYTHON_VENV = PROJECT_ROOT / "venv" / "bin" / "python"
@@ -706,7 +706,7 @@ def _ejecutar_flujo(
         GRAFICA_BOLLINGER,
         argumentos_grafica,
         TIMEOUT_GRAFICA_S,
-        "grafica_bollinger_15",
+        "envia_grafica_telegram_14",
         deadline=deadline,
     )
     if grafica.returncode != 0:

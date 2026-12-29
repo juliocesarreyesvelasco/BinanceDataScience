@@ -1,4 +1,4 @@
-"""Tests unitarios de grafica_bollinger_15.py con snapshots sintéticos."""
+"""Tests unitarios de envia_grafica_telegram_14.py con snapshots sintéticos."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ RAIZ_V2 = Path(__file__).resolve().parent.parent
 if str(RAIZ_V2) not in sys.path:
     sys.path.insert(0, str(RAIZ_V2))
 
-import grafica_bollinger_15 as g  # noqa: E402
+import envia_grafica_telegram_14 as g  # noqa: E402
 
 
 FIN_LOCAL = pd.Timestamp("2026-12-28 20:00:00")
@@ -177,9 +177,9 @@ class TestProcesarYResolver(unittest.TestCase):
         self.assertFalse(resultado["enviado"])
         self.assertEqual(resultado["telegram"], "omitido")
         self.assertEqual(resultado["timestamp_proceso"], "2026-12-28T20:05:00-06:00")
-        self.assertEqual(resultado["nombre_imagen"], "2026-12-28_20-05-00.png")
+        self.assertEqual(resultado["nombre_imagen"], "28_12_2026_20_05.png")
         ruta_guardada = Path(resultado["ruta_imagen"])
-        self.assertEqual(ruta_guardada, self.imagenes_dir / "2026-12-28_20-05-00.png")
+        self.assertEqual(ruta_guardada, self.imagenes_dir / "28_12_2026_20_05.png")
         self.assertTrue(ruta_guardada.is_file())
         contenido = ruta_guardada.read_bytes()
         self.assertTrue(contenido.startswith(b"\x89PNG\r\n\x1a\n"))
@@ -196,7 +196,7 @@ class TestProcesarYResolver(unittest.TestCase):
             no_enviar=True,
         )
         serializado = json.dumps(resultado, ensure_ascii=False)
-        self.assertIn("2026-12-28_20-05-00.png", serializado)
+        self.assertIn("28_12_2026_20_05.png", serializado)
         self.assertIn(str(self.imagenes_dir), serializado)
         self.assertNotIn("imagen_bytes", serializado)
 
@@ -253,7 +253,7 @@ class TestProcesarYResolver(unittest.TestCase):
         args = enviar.call_args.args
         self.assertIsInstance(args[0], bytes)
         self.assertTrue(args[0].startswith(b"\x89PNG\r\n\x1a\n"))
-        self.assertEqual(args[1], "2026-12-28_20-05-00.png")
+        self.assertEqual(args[1], "28_12_2026_20_05.png")
         self.assertEqual(args[2:], ("tok", "chat"))
         ruta_guardada = Path(resultado["ruta_imagen"])
         self.assertEqual(ruta_guardada, self.imagenes_dir / args[1])
@@ -282,7 +282,7 @@ class TestProcesarYResolver(unittest.TestCase):
         datos = b"\x89PNG\r\n\x1a\ncontenido"
         with mock.patch.object(g.requests, "post", return_value=respuesta) as post:
             ok = g.enviar_imagen(
-                datos, "2026-12-28_20-05-00.png", "tok", "chat"
+                datos, "28_12_2026_20_05.png", "tok", "chat"
             )
         self.assertTrue(ok)
         post.assert_called_once()
@@ -292,7 +292,7 @@ class TestProcesarYResolver(unittest.TestCase):
             post.call_args.kwargs["files"],
             {
                 "photo": (
-                    "2026-12-28_20-05-00.png",
+                    "28_12_2026_20_05.png",
                     datos,
                     "image/png",
                 )
