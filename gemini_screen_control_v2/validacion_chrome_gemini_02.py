@@ -319,6 +319,10 @@ def validar(espera_s: float, debug: bool) -> dict[str, object]:
         )
         if ultimo["codigo"] == EXIT_OK:
             break
+        # Si la pantalla ya muestra "Iniciar sesión" no tiene sentido seguir
+        # sondeando: el suborquestador iniciará sesión de inmediato.
+        if ultimo["codigo"] == EXIT_SESION and ultimo["sesion"]["cerrada"]:
+            break
         if time.monotonic() >= limite:
             break
         time.sleep(INTERVALO_SONDEO_S)

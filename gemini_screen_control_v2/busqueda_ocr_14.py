@@ -307,6 +307,19 @@ def ventana_chrome() -> dict[str, object] | None:
     return None
 
 
+def ventana_chrome_login() -> dict[str, object] | None:
+    """Ventana de Chrome para el login (su título ya no contiene Gemini).
+
+    Prefiere la ventana activa si es Chrome; si no, la primera ventana de
+    Chrome disponible. Durante `accounts.google.com` el título cambia a
+    "Inicia sesión..." o al nombre de la cuenta.
+    """
+    activa = ventana_activa()
+    if activa is not None and es_ventana_chrome(str(activa["clase"])):
+        return activa
+    return ventana_chrome()
+
+
 def geometria_ventana(id_ventana: int) -> tuple[int, int, int, int] | None:
     ventana = ventana_por_id(id_ventana)
     return ventana["bbox"] if ventana is not None else None

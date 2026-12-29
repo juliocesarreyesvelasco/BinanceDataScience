@@ -4,6 +4,9 @@ Flujo:
 1. Ejecuta `abre_chrome_01.py` (tecla Windows, "chrome", Enter).
 2. Ejecuta `validacion_chrome_gemini_02.py` con una espera acotada, que
    confirma la página de Gemini por OCR y la sesión iniciada ("Probar").
+   Si detecta sesión no confirmada, ejecuta `inicia_sesion_15.py`,
+   `inicia_sesion_siguiente_16.py` e `inicia_sesion_contraseña_17.py`, y
+   revalida antes de continuar.
 3. Ejecuta `abre_cuaderno_03.py`, que localiza `TradingBitcoin` por OCR y
    hace clic en su centro.
 4. Ejecuta `abre_conversacion_04.py`, que hace el clic fijo en la primera
@@ -89,6 +92,9 @@ FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 ABRE_CHROME = BASE_DIR / "abre_chrome_01.py"
 VALIDACION = BASE_DIR / "validacion_chrome_gemini_02.py"
+INICIA_SESION = BASE_DIR / "inicia_sesion_15.py"
+INICIA_SESION_SIGUIENTE = BASE_DIR / "inicia_sesion_siguiente_16.py"
+INICIA_SESION_CONTRASENA = BASE_DIR / "inicia_sesion_contraseña_17.py"
 ABRE_CUADERNO = BASE_DIR / "abre_cuaderno_03.py"
 ABRE_CONVERSACION = BASE_DIR / "abre_conversacion_04.py"
 ADJUNTA_ARCHIVO = BASE_DIR / "adjunta_archivo_05.py"
@@ -111,6 +117,7 @@ ESPERA_COMER_S = 15.0
 ESPERA_RESPUESTA_MAX_S = 270.0
 TIMEOUT_APERTURA_S = 40.0
 TIMEOUT_VALIDACION_S = 120.0
+TIMEOUT_LOGIN_S = 45.0
 TIMEOUT_CUADERNO_S = 90.0
 TIMEOUT_CONVERSACION_S = 40.0
 TIMEOUT_ADJUNTA_S = 120.0
@@ -152,7 +159,10 @@ MENSAJES_ERROR = {
     EXIT_ENTORNO: "fallo de entorno o de ejecución",
     EXIT_APERTURA: "no se pudo ejecutar la secuencia de apertura de Chrome",
     EXIT_PAGINA: "la barra de direcciones no muestra Gemini",
-    EXIT_SESION: "Gemini visible, pero la sesión no está confirmada",
+    EXIT_SESION: (
+        "Gemini visible, pero la sesión no está confirmada "
+        "(falló el inicio de sesión automático)"
+    ),
     EXIT_CUADERNO: "no se pudo localizar/abrir el cuaderno TradingBitcoin",
     EXIT_CONVERSACION: "fallo al hacer el clic fijo en la primera conversación",
     EXIT_MAS: "no se localizó el símbolo '+' en el compositor",
@@ -512,8 +522,50 @@ def _ejecutar_flujo(
     if codigo == 2:
         return EXIT_PAGINA
     if codigo == 3:
-        return EXIT_SESION
-    if codigo != 0:
+        LOGGER.info(
+            "Sesión no confirmada; ejecutando inicio de sesión automático "
+            "(3 pantallas)."
+        )
+        pasos_login = (
+            (INICIA_SESION, "inicia_sesion_15"),
+            (INICIA_SESION_SIGUIENTE, "inicia_sesion_siguiente_16"),
+            (INICIA_SESION_CONTRASENA, "inicia_sesion_contraseña_17"),
+        )
+        for script_login, etiqueta in pasos_login:
+            resultado_login = _ejecutar(
+                script_login,
+                argumentos_hijos,
+                TIMEOUT_LOGIN_S,
+                etiqueta,
+                deadline=deadline,
+            )
+            if resultado_login.returncode != 0:
+                LOGGER.error(
+                    "Falló el inicio de sesión en %s (codigo=%s).",
+                    etiqueta,
+                    resultado_login.returncode,
+                )
+                return EXIT_SESION
+
+        LOGGER.info(
+            "Inicio de sesión ejecutado; revalidando Gemini con sesión "
+            "iniciada."
+        )
+        validacion = _ejecutar(
+            VALIDACION,
+            [*argumentos_hijos, "--espera", f"{ESPERA_VALIDACION_S:.1f}"],
+            TIMEOUT_VALIDACION_S,
+            "validacion_chrome_gemini_02",
+            deadline=deadline,
+        )
+        codigo = validacion.returncode
+        if codigo == 2:
+            return EXIT_PAGINA
+        if codigo == 3:
+            return EXIT_SESION
+        if codigo != 0:
+            return EXIT_ENTORNO
+    elif codigo != 0:
         return EXIT_ENTORNO
 
     LOGGER.info("Paso 3/10: abriendo el cuaderno TradingBitcoin por OCR.")

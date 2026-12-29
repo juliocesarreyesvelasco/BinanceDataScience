@@ -69,7 +69,21 @@ BB_STD = 2.0
 FIG_SIZE = (21.0, 9.2)
 DPI = 150
 
-COLUMNAS_REQUERIDAS = ("fecha_local", "open", "high", "low", "close")
+FORMATO_FECHA_LOCAL = "%y%m%d_%H%M"
+COLUMNAS_REQUERIDAS = (
+    "fecha_local",
+    "open_usd",
+    "high_usd",
+    "low_usd",
+    "close_usd",
+)
+COLUMNAS_RENOMBRE_INTERNO = {
+    "open_usd": "open",
+    "high_usd": "high",
+    "low_usd": "low",
+    "close_usd": "close",
+    "volume_btc": "volume",
+}
 VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
 VARIABLE_TELEGRAM_CHAT = "TELEGRAM_CONTROL_CHAT_ID"
 TIMEOUT_TELEGRAM_S = 60.0
@@ -225,19 +239,20 @@ def nombre_imagen_proceso(momento: datetime) -> str:
     return f"{momento.strftime('%d_%m_%Y_%H_%M')}.png"
 
 
-def _convertir_a_cdmx_naive(serie: pd.Series, origen_utc: bool) -> pd.Series:
-    """Convierte fechas a hora local de CDMX sin offset.
+def _convertir_a_cdmx_naive(serie: pd.Series, origen_utc: bool = False) -> pd.Series:
+    """Devuelve fechas naive en hora local de CDMX.
 
-    El snapshot de 5m se exporta con `fecha_local` en America/Mexico_City;
-    el de 12h se exporta con `fecha_local` en UTC. Aquí se homologa todo a
-    hora local de CDMX para que la alineación no tenga un desfase de 6 horas.
+    Ambos snapshots exportan `fecha_local` como CDMX naive con formato
+    YYMMDD_HHMM. Se conserva un fallback para fechas ISO antiguas.
     """
-    try:
-        fechas = pd.to_datetime(serie, errors="coerce")
-    except (TypeError, ValueError):
-        fechas = pd.to_datetime(serie, errors="coerce", utc=True).dt.tz_convert(
-            ZONA_HORARIA
-        ).dt.tz_localize(None)
+    fechas = pd.to_datetime(serie, format=FORMATO_FECHA_LOCAL, errors="coerce")
+    if fechas.isna().all():
+        try:
+            fechas = pd.to_datetime(serie, errors="coerce")
+        except (TypeError, ValueError):
+            fechas = pd.to_datetime(serie, errors="coerce", utc=True).dt.tz_convert(
+                ZONA_HORARIA
+            ).dt.tz_localize(None)
     if getattr(fechas.dt, "tz", None) is not None:
         return fechas.dt.tz_convert(ZONA_HORARIA).dt.tz_localize(None)
     if origen_utc:
@@ -268,7 +283,8 @@ def _cargar_snapshot(ruta: Path, es_12h: bool) -> pd.DataFrame:
         )
 
     df = df.copy()
-    df["dt"] = _convertir_a_cdmx_naive(df["fecha_local"], origen_utc=es_12h)
+    df = df.rename(columns=COLUMNAS_RENOMBRE_INTERNO)
+    df["dt"] = _convertir_a_cdmx_naive(df["fecha_local"])
     for columna in ("open", "high", "low", "close", "volume"):
         if columna in df.columns:
             df[columna] = pd.to_numeric(df[columna], errors="coerce")

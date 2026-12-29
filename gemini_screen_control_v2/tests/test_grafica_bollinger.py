@@ -34,12 +34,12 @@ def _crear_csv_5m(ruta: Path) -> pd.DataFrame:
         low = min(open_, close) - 40.0
         filas.append(
             {
-                "fecha_local": fecha.strftime("%Y-%m-%d %H:%M:%S"),
-                "open": round(open_, 2),
-                "high": round(high, 2),
-                "low": round(low, 2),
-                "close": round(close, 2),
-                "volume": 10.0 + i,
+                "fecha_local": fecha.strftime("%y%m%d_%H%M"),
+                "open_usd": round(open_, 2),
+                "high_usd": round(high, 2),
+                "low_usd": round(low, 2),
+                "close_usd": round(close, 2),
+                "volume_btc": 10.0 + i,
             }
         )
     df = pd.DataFrame(filas)
@@ -48,10 +48,10 @@ def _crear_csv_5m(ruta: Path) -> pd.DataFrame:
 
 
 def _crear_csv_12h(ruta: Path) -> pd.DataFrame:
-    """30 velas de 12h con `fecha_local` en UTC (se convierte a CDMX)."""
-    # Última fila: 2026-12-28 12:00 UTC = 2026-12-28 06:00 CDMX; cierra 18:00.
-    fin_utc = pd.Timestamp("2026-12-28 12:00:00")
-    fechas = [fin_utc - pd.Timedelta(hours=12 * i) for i in range(29, -1, -1)]
+    """30 velas de 12h con `fecha_local` en CDMX (formato YYMMDD_HHMM)."""
+    # Última fila: abre 2026-12-28 06:00 CDMX; cierra 18:00.
+    fin_cdmx = pd.Timestamp("2026-12-28 06:00:00")
+    fechas = [fin_cdmx - pd.Timedelta(hours=12 * i) for i in range(29, -1, -1)]
     filas = []
     for i, fecha in enumerate(fechas):
         base = 85000.0 + 600.0 * math.cos(i / 6.0) + i * 120.0
@@ -61,12 +61,12 @@ def _crear_csv_12h(ruta: Path) -> pd.DataFrame:
         low = min(open_, close) - 220.0
         filas.append(
             {
-                "fecha_local": fecha.strftime("%Y-%m-%d %H:%M:%S"),
-                "open": round(open_, 2),
-                "high": round(high, 2),
-                "low": round(low, 2),
-                "close": round(close, 2),
-                "volume": 100.0 + i,
+                "fecha_local": fecha.strftime("%y%m%d_%H%M"),
+                "open_usd": round(open_, 2),
+                "high_usd": round(high, 2),
+                "low_usd": round(low, 2),
+                "close_usd": round(close, 2),
+                "volume_btc": 100.0 + i,
             }
         )
     df = pd.DataFrame(filas)
@@ -76,18 +76,23 @@ def _crear_csv_12h(ruta: Path) -> pd.DataFrame:
 
 class TestConversionHoraria(unittest.TestCase):
     def test_5m_se_conserva_como_cdmx(self) -> None:
-        serie = pd.Series(["2026-12-28 20:00:00"])
-        resultado = g._convertir_a_cdmx_naive(serie, origen_utc=False)
+        serie = pd.Series(["261228_2000"])
+        resultado = g._convertir_a_cdmx_naive(serie)
         self.assertEqual(resultado.iloc[0], pd.Timestamp("2026-12-28 20:00:00"))
 
-    def test_12h_utc_se_convierte_a_cdmx(self) -> None:
+    def test_12h_cdmx_se_conserva(self) -> None:
+        serie = pd.Series(["261228_0600"])
+        resultado = g._convertir_a_cdmx_naive(serie)
+        self.assertEqual(resultado.iloc[0], pd.Timestamp("2026-12-28 06:00:00"))
+
+    def test_serie_legacy_utc_se_convierte_a_cdmx(self) -> None:
         serie = pd.Series(["2026-12-28 12:00:00"])
         resultado = g._convertir_a_cdmx_naive(serie, origen_utc=True)
         self.assertEqual(resultado.iloc[0], pd.Timestamp("2026-12-28 06:00:00"))
 
     def test_serie_con_tz_se_normaliza_a_cdmx_naive(self) -> None:
         serie = pd.Series(["2026-12-28 12:00:00+00:00"])
-        resultado = g._convertir_a_cdmx_naive(serie, origen_utc=False)
+        resultado = g._convertir_a_cdmx_naive(serie)
         self.assertEqual(resultado.iloc[0], pd.Timestamp("2026-12-28 06:00:00"))
 
 
@@ -142,7 +147,7 @@ class TestConstruirGrafica(unittest.TestCase):
 
     def test_csv_sin_columna_requerida_falla_con_codigo_3(self) -> None:
         ruta_mala = self.tmp / "malo.csv"
-        self.df_5m.drop(columns=["close"]).to_csv(ruta_mala, index=False)
+        self.df_5m.drop(columns=["close_usd"]).to_csv(ruta_mala, index=False)
         with self.assertRaises(g.ErrorPaso) as ctx:
             g.construir_grafica(ruta_mala, self.ruta_12h)
         self.assertEqual(ctx.exception.codigo, g.EXIT_GRAFICA)
