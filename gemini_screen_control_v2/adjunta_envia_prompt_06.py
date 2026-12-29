@@ -1,9 +1,9 @@
 """adjunta_envia_prompt_06.py: Adjunta los snapshots 5m y 12h y envía el prompt.
 
 Acción secuencial:
-1. Resuelve el último par de snapshots generado por `data_ingestion` en
-   `outputs/btcusdt`: `Bitcoin_DDMM_HHMM_5.csv` y
-   `Bitcoin_DDMM_HHMM_720.csv` de la misma corrida (solo metadatos; no lee los
+1. Resuelve el último par de snapshots generado por `motor_de_datos_api` en
+   `outputs/btcusdt`: `snapshot_DDMM_HHMM_5.csv` y
+   `snapshot_DDMM_HHMM_720.csv` de la misma corrida (solo metadatos; no lee los
    CSV).
 2. En el diálogo `Abrir archivos`, enfoca la ventana GTK, localiza por OCR la
    fila de cada snapshot (ampliando la región de búsqueda si no aparece), hace
@@ -64,7 +64,7 @@ LOGGER_BASE = "gemini_screen_control_v2.adjunta_envia_prompt"
 FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
-PATRON_SNAPSHOT = re.compile(r"^Bitcoin_(\d{4}_\d{4})_(5|720)\.csv$")
+PATRON_SNAPSHOT = re.compile(r"^snapshot_(\d{4}_\d{4})_(5|720)\.csv$")
 SUFIJO_SNAPSHOT_5M = "5"
 SUFIJO_SNAPSHOT_12H = "720"
 
@@ -323,12 +323,51 @@ def _asegurar_ventana_gemini() -> int:
     return _activar_por_id(*ventana, "Chrome/Gemini")
 
 
-def resolver_snapshots() -> list[Path]:
+def _validar_ruta_snapshot(ruta: Path, etiqueta: str) -> Path:
+    if not ruta.is_file():
+        raise ErrorPaso(
+            f"No existe el snapshot {etiqueta}: {ruta}.", EXIT_SNAPSHOT
+        )
+    try:
+        if ruta.stat().st_size <= 0:
+            raise ErrorPaso(
+                f"El snapshot {etiqueta} está vacío: {ruta}.", EXIT_SNAPSHOT
+            )
+    except OSError as exc:
+        raise ErrorPaso(
+            f"No se pudo consultar el snapshot {etiqueta} {ruta}: {exc}.",
+            EXIT_SNAPSHOT,
+        ) from exc
+    return ruta
+
+
+def resolver_snapshots(
+    snapshot_5m: str | None = None,
+    snapshot_12h: str | None = None,
+) -> list[Path]:
     """Devuelve [snapshot 5m, snapshot 12h] de la misma corrida.
 
-    Solo consulta metadatos de `outputs/btcusdt`. Exige que ambos archivos
-    existan, tengan tamaño > 0 y compartan el mismo `DDMM_HHMM`.
+    Si se indican rutas explícitas (propagadas por el orquestador) se usan
+    esas; si no, consulta metadatos de `outputs/btcusdt` y exige que ambos
+    archivos existan, tengan tamaño > 0 y compartan `DDMM_HHMM`.
     """
+    if bool(snapshot_5m) != bool(snapshot_12h):
+        raise ErrorPaso(
+            "Deben indicarse --snapshot-5m y --snapshot-12h juntos.",
+            EXIT_SNAPSHOT,
+        )
+    if snapshot_5m and snapshot_12h:
+        snapshots = [
+            _validar_ruta_snapshot(Path(snapshot_5m).expanduser(), "5m"),
+            _validar_ruta_snapshot(Path(snapshot_12h).expanduser(), "12h"),
+        ]
+        LOGGER.info(
+            "Par de snapshots explícito: 5m=%s 12h=%s.",
+            snapshots[0].name,
+            snapshots[1].name,
+        )
+        return snapshots
+
     if not SNAPSHOT_DIR.is_dir():
         raise ErrorPaso(
             f"No existe el directorio de snapshots {SNAPSHOT_DIR}.",
@@ -633,13 +672,13 @@ def _tarjetas_ocr(lineas: list[dict[str, object]]) -> list[dict[str, object]]:
 
     Gemini muestra los nombres partidos en dos líneas y, cuando hay dos
     adjuntos, las columnas quedan intercaladas en la salida del OCR. Cada
-    línea de continuación se asigna al ancla ``Bitcoin`` más cercana en X,
+    línea de continuación se asigna al ancla ``snapshot`` más cercana en X,
     siempre que esté justo debajo y sea un fragmento válido de nombre.
     """
     anclas: list[dict[str, object]] = []
     for linea in lineas:
         texto = str(linea.get("texto", "")).strip()
-        if "bitcoin" not in normalizar(texto):
+        if "snapshot" not in normalizar(texto):
             continue
         bbox = [int(valor) for valor in linea["bbox"]]
         anclas.append(
@@ -654,7 +693,7 @@ def _tarjetas_ocr(lineas: list[dict[str, object]]) -> list[dict[str, object]]:
 
     for linea in lineas:
         texto = str(linea.get("texto", "")).strip()
-        if "bitcoin" in normalizar(texto):
+        if "snapshot" in normalizar(texto):
             continue
         if not _es_fragmento_tarjeta(texto):
             continue
@@ -722,7 +761,7 @@ def _tarjeta_coincide(
     sufijo = str(tarjeta["sufijo_elipsis"])
     if not prefijo or not sufijo:
         return False
-    if len(prefijo) < len("bitcoin"):
+    if len(prefijo) < len("snapshot"):
         return False
     if len(prefijo) + len(sufijo) > len(objetivo):
         return False
@@ -797,7 +836,7 @@ def _lineas_diagnostico_tarjeta(
             texto = normalizar(str(linea["texto"]))
             if any(
                 marca in texto
-                for marca in ("bitcoin", "csv", "archivo", "adjunt", "cargando")
+                for marca in ("snapshot", "csv", "archivo", "adjunt", "cargando")
             ):
                 relevantes.append(
                     f"{nivel.get('nombre')}:{linea['texto']}@{linea['bbox']}"
@@ -1142,6 +1181,8 @@ def adjuntar_enviar_y_esperar(
     espera_dialogo_s: float,
     espera_inicial_s: float,
     debug: bool,
+    snapshot_5m: str | None = None,
+    snapshot_12h: str | None = None,
 ) -> dict[str, object]:
     if not os.environ.get("DISPLAY"):
         raise RuntimeError(
@@ -1149,7 +1190,7 @@ def adjuntar_enviar_y_esperar(
         )
 
     inicio = time.perf_counter()
-    archivos = resolver_snapshots()
+    archivos = resolver_snapshots(snapshot_5m, snapshot_12h)
     registros_archivos: list[dict[str, object]] = []
     for archivo in archivos:
         stat = archivo.stat()
@@ -1216,6 +1257,16 @@ def main() -> int:
         help="Duplica DEBUG en stderr y muestra OCR/ventanas de diagnóstico.",
     )
     parser.add_argument(
+        "--snapshot-5m",
+        default=None,
+        help="Ruta explícita del snapshot 5m elegido por el orquestador.",
+    )
+    parser.add_argument(
+        "--snapshot-12h",
+        default=None,
+        help="Ruta explícita del snapshot 12h emparejado.",
+    )
+    parser.add_argument(
         "--espera-dialogo",
         type=float,
         default=ESPERA_DIALOGO_S,
@@ -1242,7 +1293,11 @@ def main() -> int:
     )
     try:
         resultado = adjuntar_enviar_y_esperar(
-            args.espera_dialogo, args.espera_inicial, args.debug
+            args.espera_dialogo,
+            args.espera_inicial,
+            args.debug,
+            snapshot_5m=args.snapshot_5m,
+            snapshot_12h=args.snapshot_12h,
         )
     except ErrorPaso as exc:
         LOGGER.error("Paso fallido (codigo=%d): %s", exc.codigo, exc)

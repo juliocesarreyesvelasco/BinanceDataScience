@@ -22,7 +22,7 @@ dentro queda ignorado por defecto.
 - `**/__pycache__/` y cualquier caché de Python (`.pyc`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`).
 - `data/` y `outputs/`.
 - `logs/` completa
-- `documentacion/` completa (incluye `ideas/`, `Shape Up/`, los ZIP/PNG de
+- `documentacion/` completa (incluye `Ideas/`, `Shape Up/`, los ZIP/PNG de
   análisis y cualquier material futuro)
 
 ## Logs (una carpeta, cuatro archivos)

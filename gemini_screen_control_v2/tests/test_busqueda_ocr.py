@@ -260,14 +260,14 @@ class TestTarjetaAdjunto(unittest.TestCase):
     def test_une_nombre_partido_en_dos_lineas(self) -> None:
         lineas = [
             self._linea("CSV", [797, 777, 825, 790]),
-            self._linea("Bitcoin_2212_1", [798, 831, 885, 844]),
+            self._linea("snapshot_2212_1", [798, 831, 885, 844]),
             self._linea("812_5", [796, 847, 834, 862]),
             self._linea("Pregunta a Gemini", [817, 890, 956, 907]),
         ]
         tarjetas = prompt._tarjetas_ocr(lineas)
         self.assertEqual(
             [tarjeta["normalizado"] for tarjeta in tarjetas],
-            ["bitcoin221218125"],
+            ["snapshot221218125"],
         )
 
     def test_sondea_calibrada_y_luego_amplia(self) -> None:
@@ -288,7 +288,7 @@ class TestTarjetaAdjunto(unittest.TestCase):
                 }
             candidato = evaluar(
                 [
-                    self._linea("Bitcoin_2212_1", [798, 831, 885, 844]),
+                    self._linea("snapshot_2212_1", [798, 831, 885, 844]),
                     self._linea("812_5", [796, 847, 834, 862]),
                 ]
             )
@@ -310,13 +310,13 @@ class TestTarjetaAdjunto(unittest.TestCase):
             mock.patch.object(prompt.time, "sleep"),
         ):
             resultado = prompt._esperar_tarjetas_adjunto(
-                [Path("Bitcoin_2212_1812_5.csv")],
+                [Path("snapshot_2212_1812_5.csv")],
                 debug=False,
                 ventana=(0, 72, 1920, 1080),
             )
         self.assertEqual(
-            resultado["tarjetas"]["Bitcoin_2212_1812_5.csv"]["texto_ocr"],
-            "Bitcoin_2212_1812_5",
+            resultado["tarjetas"]["snapshot_2212_1812_5.csv"]["texto_ocr"],
+            "snapshot_2212_1812_5",
         )
         self.assertEqual(llamadas, [0, None])
 
@@ -343,8 +343,8 @@ class TestPromptSinFallback(unittest.TestCase):
             with self.assertRaises(prompt.ErrorPaso) as ctx:
                 prompt._escribir_y_enviar_prompt(
                     [
-                        Path("Bitcoin_2212_1616_5.csv"),
-                        Path("Bitcoin_2212_1616_720.csv"),
+                        Path("snapshot_2212_1616_5.csv"),
+                        Path("snapshot_2212_1616_720.csv"),
                     ],
                     debug=False,
                 )
@@ -388,8 +388,8 @@ class TestPromptSinFallback(unittest.TestCase):
         ):
             datos = prompt._escribir_y_enviar_prompt(
                 [
-                    Path("Bitcoin_2212_1616_5.csv"),
-                    Path("Bitcoin_2212_1616_720.csv"),
+                    Path("snapshot_2212_1616_5.csv"),
+                    Path("snapshot_2212_1616_720.csv"),
                 ],
                 debug=False,
             )
@@ -400,8 +400,8 @@ class TestPromptSinFallback(unittest.TestCase):
         self.assertEqual(datos["campo_texto"], [900, 855])
         self.assertEqual(datos["nivel_busqueda"], "ampliada")
         self.assertIn("verbose=off", datos["prompt"])
-        self.assertIn("Bitcoin_2212_1616_5.csv", datos["prompt"])
-        self.assertIn("Bitcoin_2212_1616_720.csv", datos["prompt"])
+        self.assertIn("snapshot_2212_1616_5.csv", datos["prompt"])
+        self.assertIn("snapshot_2212_1616_720.csv", datos["prompt"])
         self.assertIn("Anexo los archivos", datos["prompt"])
         self.assertIn("No devuelvas codigo ni grafica", datos["prompt"])
         self.assertIn("ESCENARIO ALCISTA", datos["prompt"])
@@ -421,17 +421,17 @@ class TestAdjuntoDoble(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
             for nombre in (
-                "Bitcoin_2412_1700_5.csv",
-                "Bitcoin_2412_1700_720.csv",
-                "Bitcoin_2412_1730_5.csv",
-                "Bitcoin_2412_1730_720.csv",
+                "snapshot_2412_1700_5.csv",
+                "snapshot_2412_1700_720.csv",
+                "snapshot_2412_1730_5.csv",
+                "snapshot_2412_1730_720.csv",
             ):
                 self._crear_snapshot(tmp, nombre)
             with mock.patch.object(prompt, "SNAPSHOT_DIR", tmp):
                 archivos = prompt.resolver_snapshots()
         self.assertEqual(
             [a.name for a in archivos],
-            ["Bitcoin_2412_1730_5.csv", "Bitcoin_2412_1730_720.csv"],
+            ["snapshot_2412_1730_5.csv", "snapshot_2412_1730_720.csv"],
         )
 
     def test_falla_si_falta_el_12h(self) -> None:
@@ -439,7 +439,7 @@ class TestAdjuntoDoble(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
-            self._crear_snapshot(tmp, "Bitcoin_2412_1730_5.csv")
+            self._crear_snapshot(tmp, "snapshot_2412_1730_5.csv")
             with mock.patch.object(prompt, "SNAPSHOT_DIR", tmp):
                 with self.assertRaises(prompt.ErrorPaso) as ctx:
                     prompt.resolver_snapshots()
@@ -451,8 +451,8 @@ class TestAdjuntoDoble(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp_str:
             tmp = Path(tmp_str)
-            self._crear_snapshot(tmp, "Bitcoin_2412_1730_5.csv")
-            self._crear_snapshot(tmp, "Bitcoin_2412_1700_720.csv")
+            self._crear_snapshot(tmp, "snapshot_2412_1730_5.csv")
+            self._crear_snapshot(tmp, "snapshot_2412_1700_720.csv")
             with mock.patch.object(prompt, "SNAPSHOT_DIR", tmp):
                 with self.assertRaises(prompt.ErrorPaso) as ctx:
                     prompt.resolver_snapshots()
@@ -461,12 +461,12 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_textos_tarjeta_recoge_dos_adjuntos(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_2412_1730_5.csv",
+                "texto": "snapshot_2412_1730_5.csv",
                 "bbox": [730, 850, 900, 868],
                 "confianza": 0.99,
             },
             {
-                "texto": "Bitcoin_2412_1730_720.csv",
+                "texto": "snapshot_2412_1730_720.csv",
                 "bbox": [910, 850, 1100, 868],
                 "confianza": 0.99,
             },
@@ -476,33 +476,33 @@ class TestAdjuntoDoble(unittest.TestCase):
         ]
         self.assertEqual(
             textos,
-            ["bitcoin241217305csv", "bitcoin24121730720csv"],
+            ["snapshot241217305csv", "snapshot24121730720csv"],
         )
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2412_1730_5.csv"),
-                Path("Bitcoin_2412_1730_720.csv"),
+                Path("snapshot_2412_1730_5.csv"),
+                Path("snapshot_2412_1730_720.csv"),
             ]
         )
         resultado = evaluar(lineas)
         self.assertIsNotNone(resultado)
         self.assertEqual(set(resultado["tarjetas"]), {
-            "Bitcoin_2412_1730_5.csv",
-            "Bitcoin_2412_1730_720.csv",
+            "snapshot_2412_1730_5.csv",
+            "snapshot_2412_1730_720.csv",
         })
 
     def test_evaluador_exige_ambas_tarjetas(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_2412_1730_5.csv",
+                "texto": "snapshot_2412_1730_5.csv",
                 "bbox": [730, 850, 900, 868],
                 "confianza": 0.99,
             },
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2412_1730_5.csv"),
-                Path("Bitcoin_2412_1730_720.csv"),
+                Path("snapshot_2412_1730_5.csv"),
+                Path("snapshot_2412_1730_720.csv"),
             ]
         )
         self.assertIsNone(evaluar(lineas))
@@ -510,14 +510,14 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_construir_prompt_incluye_ambos_nombres(self) -> None:
         texto = prompt._construir_prompt(
             [
-                Path("Bitcoin_2412_1730_5.csv"),
-                Path("Bitcoin_2412_1730_720.csv"),
+                Path("snapshot_2412_1730_5.csv"),
+                Path("snapshot_2412_1730_720.csv"),
             ]
         )
         self.assertEqual(
             texto,
-            "Anexo los archivos Bitcoin_2412_1730_5.csv y "
-            "Bitcoin_2412_1730_720.csv realiza tu analisis. "
+            "Anexo los archivos snapshot_2412_1730_5.csv y "
+            "snapshot_2412_1730_720.csv realiza tu analisis. "
             "No devuelvas codigo ni grafica. Usa exactamente estos 3 "
             "encabezados: ## ESCENARIO ALCISTA, ## ESCENARIO BAJISTA y "
             "## CONCLUSION. verbose=off",
@@ -531,12 +531,12 @@ class TestAdjuntoDoble(unittest.TestCase):
                 "confianza": 0.97,
             },
             {
-                "texto": "Bitcoin_2812_1",
+                "texto": "snapshot_2812_1",
                 "bbox": [917, 863, 1007, 878],
                 "confianza": 0.99,
             },
             {
-                "texto": "Bitcoin_28...2",
+                "texto": "snapshot_28...2",
                 "bbox": [798, 864, 880, 878],
                 "confianza": 0.97,
             },
@@ -558,8 +558,8 @@ class TestAdjuntoDoble(unittest.TestCase):
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2812_1518_5.csv"),
-                Path("Bitcoin_2812_1518_720.csv"),
+                Path("snapshot_2812_1518_5.csv"),
+                Path("snapshot_2812_1518_720.csv"),
             ]
         )
         resultado = evaluar(lineas)
@@ -567,17 +567,17 @@ class TestAdjuntoDoble(unittest.TestCase):
         self.assertEqual(
             set(resultado["tarjetas"]),
             {
-                "Bitcoin_2812_1518_5.csv",
-                "Bitcoin_2812_1518_720.csv",
+                "snapshot_2812_1518_5.csv",
+                "snapshot_2812_1518_720.csv",
             },
         )
         self.assertEqual(
-            resultado["tarjetas"]["Bitcoin_2812_1518_5.csv"]["texto_ocr"],
-            "Bitcoin_2812_1518_5",
+            resultado["tarjetas"]["snapshot_2812_1518_5.csv"]["texto_ocr"],
+            "snapshot_2812_1518_5",
         )
         self.assertEqual(
-            resultado["tarjetas"]["Bitcoin_2812_1518_720.csv"]["texto_ocr"],
-            "Bitcoin_28...2_1518_720",
+            resultado["tarjetas"]["snapshot_2812_1518_720.csv"]["texto_ocr"],
+            "snapshot_28...2_1518_720",
         )
         self.assertNotIn(
             "Pregunta a Gemini",
@@ -587,12 +587,12 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_ocr_real_funciona_con_anclas_en_orden_invertido(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_28...2",
+                "texto": "snapshot_28...2",
                 "bbox": [798, 864, 880, 878],
                 "confianza": 0.97,
             },
             {
-                "texto": "Bitcoin_2812_1",
+                "texto": "snapshot_2812_1",
                 "bbox": [917, 863, 1007, 878],
                 "confianza": 0.99,
             },
@@ -609,21 +609,21 @@ class TestAdjuntoDoble(unittest.TestCase):
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2812_1518_5.csv"),
-                Path("Bitcoin_2812_1518_720.csv"),
+                Path("snapshot_2812_1518_5.csv"),
+                Path("snapshot_2812_1518_720.csv"),
             ]
         )
         resultado = evaluar(lineas)
         self.assertIsNotNone(resultado)
         self.assertEqual(set(resultado["tarjetas"]), {
-            "Bitcoin_2812_1518_5.csv",
-            "Bitcoin_2812_1518_720.csv",
+            "snapshot_2812_1518_5.csv",
+            "snapshot_2812_1518_720.csv",
         })
 
     def test_ocr_con_solo_una_tarjeta_no_confirma_ambas(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_2812_1",
+                "texto": "snapshot_2812_1",
                 "bbox": [917, 863, 1007, 878],
                 "confianza": 0.99,
             },
@@ -635,8 +635,8 @@ class TestAdjuntoDoble(unittest.TestCase):
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2812_1518_5.csv"),
-                Path("Bitcoin_2812_1518_720.csv"),
+                Path("snapshot_2812_1518_5.csv"),
+                Path("snapshot_2812_1518_720.csv"),
             ]
         )
         self.assertIsNone(evaluar(lineas))
@@ -644,12 +644,12 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_ocr_con_hora_distinta_no_confirma(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_2812_1",
+                "texto": "snapshot_2812_1",
                 "bbox": [917, 863, 1007, 878],
                 "confianza": 0.99,
             },
             {
-                "texto": "Bitcoin_28...2",
+                "texto": "snapshot_28...2",
                 "bbox": [798, 864, 880, 878],
                 "confianza": 0.97,
             },
@@ -666,8 +666,8 @@ class TestAdjuntoDoble(unittest.TestCase):
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2812_1515_5.csv"),
-                Path("Bitcoin_2812_1515_720.csv"),
+                Path("snapshot_2812_1515_5.csv"),
+                Path("snapshot_2812_1515_720.csv"),
             ]
         )
         self.assertIsNone(evaluar(lineas))
@@ -675,12 +675,12 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_ocr_con_tres_tarjetas_no_confunde_el_par(self) -> None:
         lineas = [
             {
-                "texto": "Bitcoin_2812_1",
+                "texto": "snapshot_2812_1",
                 "bbox": [917, 863, 1007, 878],
                 "confianza": 0.99,
             },
             {
-                "texto": "Bitcoin_28...2",
+                "texto": "snapshot_28...2",
                 "bbox": [798, 864, 880, 878],
                 "confianza": 0.97,
             },
@@ -695,15 +695,15 @@ class TestAdjuntoDoble(unittest.TestCase):
                 "confianza": 0.95,
             },
             {
-                "texto": "Bitcoin_2812_1518_5.csv",
+                "texto": "snapshot_2812_1518_5.csv",
                 "bbox": [1050, 863, 1200, 878],
                 "confianza": 0.99,
             },
         ]
         evaluar = prompt._evaluador_tarjetas(
             [
-                Path("Bitcoin_2812_1518_5.csv"),
-                Path("Bitcoin_2812_1518_720.csv"),
+                Path("snapshot_2812_1518_5.csv"),
+                Path("snapshot_2812_1518_720.csv"),
             ]
         )
         self.assertIsNone(evaluar(lineas))
@@ -711,8 +711,8 @@ class TestAdjuntoDoble(unittest.TestCase):
     def test_seleccion_multiple_usa_ctrl_y_verifica_ambas_filas(self) -> None:
         fake = FakePyAutoGUI()
         archivos = [
-            Path("Bitcoin_2412_1730_5.csv"),
-            Path("Bitcoin_2412_1730_720.csv"),
+            Path("snapshot_2412_1730_5.csv"),
+            Path("snapshot_2412_1730_720.csv"),
         ]
         filas = [
             {"bbox": [700, 200, 1000, 220], "centro": (850, 210)},

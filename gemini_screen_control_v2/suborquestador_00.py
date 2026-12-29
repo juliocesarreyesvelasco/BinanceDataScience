@@ -432,14 +432,20 @@ def _cerrar_pestana_chrome(argumentos_hijos: list[str]) -> bool:
     return resultado.returncode == 0
 
 
-def ejecutar(argumentos_hijos: list[str]) -> int:
+def ejecutar(
+    argumentos_hijos: list[str],
+    snapshot_5m: str | None = None,
+    snapshot_12h: str | None = None,
+) -> int:
     """Ejecuta el flujo, cierra Chrome y avisa fallos o envíos parciales."""
     inicio = time.perf_counter()
     deadline = time.monotonic() + DEADLINE_GLOBAL_S
     estado = {"chrome_abierto": False}
     codigo = EXIT_ENTORNO
     try:
-        codigo = _ejecutar_flujo(argumentos_hijos, deadline, estado)
+        codigo = _ejecutar_flujo(
+            argumentos_hijos, deadline, estado, snapshot_5m, snapshot_12h
+        )
     except TiempoAgotadoFlujo as exc:
         LOGGER.error("Deadline global agotado: %s", exc)
         print(f"[ERROR] {exc}", file=sys.stderr, flush=True)
@@ -484,9 +490,19 @@ def _ejecutar_flujo(
     argumentos_hijos: list[str],
     deadline: float,
     estado: dict[str, bool],
+    snapshot_5m: str | None = None,
+    snapshot_12h: str | None = None,
 ) -> int:
     """Ejecuta apertura, validación, adjunto, prompt, copia, textos y gráfica."""
     inicio = time.perf_counter()
+    argumentos_snapshot: list[str] = []
+    if snapshot_5m and snapshot_12h:
+        argumentos_snapshot = [
+            "--snapshot-5m",
+            snapshot_5m,
+            "--snapshot-12h",
+            snapshot_12h,
+        ]
 
     LOGGER.info("Paso 1/10: abriendo Chrome.")
     # Se marca antes de lanzar el paso: si el proceso se queda colgado o el
@@ -624,7 +640,7 @@ def _ejecutar_flujo(
     )
     envio = _ejecutar(
         ADJUNTA_ENVIA_PROMPT,
-        argumentos_hijos,
+        [*argumentos_hijos, *argumentos_snapshot],
         TIMEOUT_ENVIA_S,
         "adjunta_envia_prompt_06",
         deadline=deadline,
@@ -648,6 +664,8 @@ def _ejecutar_flujo(
                 ruta = str(registro.get("ruta") or "").strip()
                 if ruta:
                     rutas_snapshots.append(ruta)
+    if len(rutas_snapshots) < 2 and snapshot_5m and snapshot_12h:
+        rutas_snapshots = [snapshot_5m, snapshot_12h]
     if len(rutas_snapshots) >= 2:
         LOGGER.info(
             "Snapshots de la corrida para la gráfica: 5m=%s 12h=%s.",
@@ -793,20 +811,46 @@ def main() -> int:
         action="store_true",
         help="Muestra el detalle y la salida de los scripts hijos.",
     )
+    parser.add_argument(
+        "--snapshot-5m",
+        default=None,
+        help="Ruta explícita del snapshot 5m elegido por el orquestador.",
+    )
+    parser.add_argument(
+        "--snapshot-12h",
+        default=None,
+        help="Ruta explícita del snapshot 12h emparejado.",
+    )
     args = parser.parse_args()
     _configurar_logging(logging.DEBUG, consola=args.debug)
     preparar_entorno_grafico()
 
+    if bool(args.snapshot_5m) != bool(args.snapshot_12h):
+        LOGGER.error(
+            "Deben indicarse --snapshot-5m y --snapshot-12h juntos."
+        )
+        print(
+            "[ERROR] Deben indicarse --snapshot-5m y --snapshot-12h juntos.",
+            file=sys.stderr,
+            flush=True,
+        )
+        return EXIT_SNAPSHOT
+
     argumentos_hijos = ["--debug"] if args.debug else []
 
     LOGGER.info(
-        "===== Inicio del suborquestador v2: pid=%s display=%s debug=%s =====",
+        "===== Inicio del suborquestador v2: pid=%s display=%s debug=%s "
+        "snapshot_5m=%s snapshot_12h=%s =====",
         os.getpid(),
         os.environ.get("DISPLAY", "(sin definir)"),
         args.debug,
+        args.snapshot_5m or "(auto)",
+        args.snapshot_12h or "(auto)",
     )
     try:
-        codigo = ejecutar(argumentos_hijos)
+        codigo = ejecutar(
+            argumentos_hijos, args.snapshot_5m, args.snapshot_12h
+        )
     except Exception as exc:
         LOGGER.exception("Suborquestador abortado: %s", exc)
         print(f"[ERROR] {exc}", file=sys.stderr, flush=True)

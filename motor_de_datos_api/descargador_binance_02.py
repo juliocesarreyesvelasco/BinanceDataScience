@@ -153,12 +153,18 @@ def _get_sentimiento_con_reintentos(
     max_intentos: int = 3,
 ) -> requests.Response | None:
     espera = 1
+    ultima_respuesta = None
     for intento in range(1, max_intentos + 1):
         try:
             res = session.get(url, params=params, headers=headers, timeout=10)
+            ultima_respuesta = res
             if res.status_code == 200:
                 return res
-            if res.status_code in (418, 429):
+            # 418/429 por rate limit y 5xx transitorios se reintentan.
+            transitorio = res.status_code in (408, 418, 429) or (
+                500 <= res.status_code <= 599
+            )
+            if transitorio:
                 try:
                     pausa = float(res.headers.get("Retry-After", espera))
                 except (TypeError, ValueError):
@@ -181,7 +187,7 @@ def _get_sentimiento_con_reintentos(
             if intento < max_intentos:
                 time.sleep(espera)
                 espera *= 2
-    return None
+    return ultima_respuesta
 
 
 def obtener_metricas_sentimiento_detallado(

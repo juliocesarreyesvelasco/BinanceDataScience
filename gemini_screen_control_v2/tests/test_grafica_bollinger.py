@@ -100,8 +100,8 @@ class TestConstruirGrafica(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.ruta_5m = self.tmp / "Bitcoin_2812_2000_5.csv"
-        self.ruta_12h = self.tmp / "Bitcoin_2812_2000_720.csv"
+        self.ruta_5m = self.tmp / "snapshot_2812_2000_5.csv"
+        self.ruta_12h = self.tmp / "snapshot_2812_2000_720.csv"
         self.df_5m = _crear_csv_5m(self.ruta_5m)
         self.df_12h = _crear_csv_12h(self.ruta_12h)
 
@@ -157,8 +157,8 @@ class TestProcesarYResolver(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.tmp = Path(self._tmp.name)
-        self.ruta_5m = self.tmp / "Bitcoin_2812_2000_5.csv"
-        self.ruta_12h = self.tmp / "Bitcoin_2812_2000_720.csv"
+        self.ruta_5m = self.tmp / "snapshot_2812_2000_5.csv"
+        self.ruta_12h = self.tmp / "snapshot_2812_2000_720.csv"
         _crear_csv_5m(self.ruta_5m)
         _crear_csv_12h(self.ruta_12h)
         self.imagenes_dir = self.tmp / "imagenes"
@@ -313,10 +313,10 @@ class TestProcesarYResolver(unittest.TestCase):
     def test_resolver_snapshots_elige_el_par_mas_reciente(self) -> None:
         directorio = self.tmp / "snapshots"
         directorio.mkdir()
-        viejo_5m = directorio / "Bitcoin_2712_1000_5.csv"
-        viejo_12h = directorio / "Bitcoin_2712_1000_720.csv"
-        nuevo_5m = directorio / "Bitcoin_2812_2000_5.csv"
-        nuevo_12h = directorio / "Bitcoin_2812_2000_720.csv"
+        viejo_5m = directorio / "snapshot_2712_1000_5.csv"
+        viejo_12h = directorio / "snapshot_2712_1000_720.csv"
+        nuevo_5m = directorio / "snapshot_2812_2000_5.csv"
+        nuevo_12h = directorio / "snapshot_2812_2000_720.csv"
         for ruta in (viejo_5m, viejo_12h, nuevo_5m, nuevo_12h):
             ruta.write_text("x", encoding="utf-8")
         with mock.patch.object(g, "SNAPSHOT_DIR", directorio):
@@ -326,7 +326,7 @@ class TestProcesarYResolver(unittest.TestCase):
     def test_resolver_snapshots_sin_par_falla_con_codigo_2(self) -> None:
         directorio = self.tmp / "vacio"
         directorio.mkdir()
-        (directorio / "Bitcoin_2812_2000_5.csv").write_text("x", encoding="utf-8")
+        (directorio / "snapshot_2812_2000_5.csv").write_text("x", encoding="utf-8")
         with mock.patch.object(g, "SNAPSHOT_DIR", directorio):
             with self.assertRaises(g.ErrorPaso) as ctx:
                 g.resolver_snapshots()

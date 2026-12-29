@@ -146,12 +146,12 @@ case "$EXIT_CODE" in
         exit 0
         ;;
     21)
-        echo "[WARN] Descarga completada; Gemini no se ejecutó."
-        exit 0
+        echo "[ERROR] Descarga completada; Gemini no se ejecutó (fallo)."
+        exit 21
         ;;
     22)
-        echo "[WARN] Descarga completada; la gráfica no se pudo generar o enviar."
-        exit 0
+        echo "[ERROR] Descarga completada; la gráfica no se pudo generar o enviar (fallo)."
+        exit 22
         ;;
     *)
         echo "[ERROR] Falló con código $EXIT_CODE."

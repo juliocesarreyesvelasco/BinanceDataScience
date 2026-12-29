@@ -58,7 +58,7 @@ FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
 IMAGENES_DIR = PROJECT_ROOT / "outputs" / "imagenes"
-PATRON_SNAPSHOT = re.compile(r"^Bitcoin_(\d{4}_\d{4})_(5|720)\.csv$")
+PATRON_SNAPSHOT = re.compile(r"^snapshot_(\d{4}_\d{4})_(5|720)\.csv$")
 SUFIJO_SNAPSHOT_5M = "5"
 SUFIJO_SNAPSHOT_12H = "720"
 
@@ -604,7 +604,7 @@ def _dibujar_grafica(
     ax.set_xlim(start_dt, end_dt)
     ax.set_ylim(y_min - pad, y_max + pad)
     ax.set_title(
-        f"Bitcoin_{end_dt.strftime('%d%m_%H%M')}",
+        f"snapshot_{end_dt.strftime('%d%m_%H%M')}",
         fontsize=13.5,
         fontweight="bold",
         pad=12,

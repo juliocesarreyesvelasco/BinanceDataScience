@@ -24,9 +24,9 @@ Reparto de fuentes (importante):
   ratio consistente con las columnas de flujo del propio dataset.
 
 Uso:
-    venv/bin/python data_ingestion/metrics_vision_07.py
-    venv/bin/python data_ingestion/metrics_vision_07.py --symbols BTCUSDT --timeframes 12h
-    venv/bin/python data_ingestion/metrics_vision_07.py --dry-run
+    venv/bin/python motor_de_datos_api/backfill_sentimiento_vision_07.py
+    venv/bin/python motor_de_datos_api/backfill_sentimiento_vision_07.py --symbols BTCUSDT --timeframes 12h
+    venv/bin/python motor_de_datos_api/backfill_sentimiento_vision_07.py --dry-run
 """
 
 from __future__ import annotations
@@ -43,14 +43,16 @@ from pathlib import Path
 import pandas as pd
 import requests
 
-import core_storage_04 as storage
-import data_consolidator_03 as consolidator
-from log_config_00 import PIPELINE_LOG, configurar_logger
+import almacenamiento_csv_04 as storage
+import consolidador_datos_03 as consolidator
+from configuracion_logs_00 import PIPELINE_LOG, configurar_logger
+from configuracion_timeframes_00 import INTERVALO_MS, TIMEFRAMES
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR_POR_DEFECTO = PROJECT_ROOT / "outputs" / "data"
+LOCK_FILE = PROJECT_ROOT / "logs" / "pipeline.lock"
 SIMBOLOS_POR_DEFECTO = ["BNBUSDT", "ETHUSDT", "XRPUSDT", "SOLUSDT", "BTCUSDT", "ZECUSDT"]
-TIMEFRAMES_POR_DEFECTO = ["5m", "15m", "12h"]
+TIMEFRAMES_POR_DEFECTO = list(TIMEFRAMES)
 
 URL_METRICAS = (
     "https://data.binance.vision/data/futures/um/daily/metrics/"
@@ -126,7 +128,7 @@ def parsear_dia(contenido: bytes) -> pd.DataFrame:
 
 def filtrar_tf(df: pd.DataFrame, tf: str) -> pd.DataFrame:
     """Deja solo los timestamps alineados a la rejilla del timeframe."""
-    intervalo = consolidator.INTERVALO_MS[tf]
+    intervalo = INTERVALO_MS[tf]
     if df is None or df.empty:
         return pd.DataFrame(columns=COLUMNAS_BACKFILL)
     return df.loc[df["timestamp"] % intervalo == 0].reset_index(drop=True)
@@ -356,7 +358,7 @@ def planificar(
 
         primer_sentimiento = _primer_sentimiento(archivo)
         if primer_sentimiento is not None:
-            fin = primer_sentimiento - consolidator.INTERVALO_MS[tf]
+            fin = primer_sentimiento - INTERVALO_MS[tf]
         elif hasta is not None:
             fin = _ms_utc(hasta + timedelta(days=1)) - 1
         else:
@@ -402,7 +404,7 @@ def backfill_symbol(
         symbol, len(dias), dias[0], dias[-1], detalle,
     )
     if dry_run:
-        return {tf: (fin - inicio) // consolidator.INTERVALO_MS[tf] + 1 for tf, (inicio, fin) in planes.items()}
+        return {tf: (fin - inicio) // INTERVALO_MS[tf] + 1 for tf, (inicio, fin) in planes.items()}
 
     resultados: dict[date, pd.DataFrame] = {}
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
@@ -493,6 +495,19 @@ def main() -> None:
 
     global LOGGER
     LOGGER = configurar_logger("binance_vision_metrics", PIPELINE_LOG)
+    try:
+        lock_archivo = storage.adquirir_lock_pipeline(LOCK_FILE)
+    except RuntimeError as exc:
+        LOGGER.error("[vision] %s No se ejecuta el backfill.", exc)
+        raise SystemExit(1) from exc
+    try:
+        _ejecutar_backfill(args)
+    finally:
+        lock_archivo.close()
+
+
+def _ejecutar_backfill(args) -> None:
+    global LOGGER
     for symbol in args.symbols:
         resumen = backfill_symbol(
             symbol,

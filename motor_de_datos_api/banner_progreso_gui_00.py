@@ -1,4 +1,4 @@
-"""gui_progress_banner_0.py: Banner visual con barra de progreso para la Ingesta de Datos."""
+"""banner_progreso_gui_00.py: Banner visual con barra de progreso para la Ingesta de Datos."""
 
 import multiprocessing as mp
 import subprocess

@@ -53,7 +53,7 @@ FORMATO_LOG = "%(asctime)s - %(levelname)s - [%(name)s] - %(message)s"
 
 BITACORA_POR_DEFECTO = PROJECT_ROOT / "outputs" / "bitacora_gemini.md"
 SNAPSHOT_DIR = PROJECT_ROOT / "outputs" / "btcusdt"
-PATRON_NOMBRE_5M = re.compile(r"^Bitcoin_\d{4}_\d{4}_5\.csv$")
+PATRON_NOMBRE_5M = re.compile(r"^snapshot_\d{4}_\d{4}_5\.csv$")
 
 VARIABLE_TELEGRAM_TOKEN = "TELEGRAM_BOT_TOKEN"
 VARIABLE_TELEGRAM_CHAT = "TELEGRAM_CONTROL_CHAT_ID"
@@ -481,7 +481,7 @@ def resolver_snapshot_5m(ruta: str | None) -> Path:
         )
     candidatos = [
         archivo
-        for archivo in SNAPSHOT_DIR.glob("Bitcoin_*_5.csv")
+        for archivo in SNAPSHOT_DIR.glob("snapshot_*_5.csv")
         if archivo.is_file()
         and PATRON_NOMBRE_5M.match(archivo.name)
         and archivo.stat().st_size > 0

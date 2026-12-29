@@ -1,4 +1,4 @@
-"""log_config_00.py: Destinos de logging del proyecto (una carpeta, cuatro logs).
+"""configuracion_logs_00.py: Destinos de logging del proyecto (una carpeta, cuatro logs).
 
 - pipeline.logs: hitos de ingesta y exportación; el detalle queda en DEBUG.
 - orquestador.log: hitos de orquestadores y del launcher.
@@ -29,7 +29,7 @@ def _archivo(ruta: Path, nivel: int, formato: str = FORMATO) -> logging.FileHand
     return handler
 
 
-def configurar_logger(nombre: str, ruta: Path, nivel: int = logging.INFO) -> logging.Logger:
+def configurar_logger(nombre: str, ruta: Path, nivel: int = logging.DEBUG) -> logging.Logger:
     """Devuelve un logger con archivo propio, sin duplicar handlers ni propagar."""
     logger = logging.getLogger(nombre)
     logger.setLevel(nivel)
@@ -40,10 +40,10 @@ def configurar_logger(nombre: str, ruta: Path, nivel: int = logging.INFO) -> log
 
 
 def logger_ingesta() -> logging.Logger:
-    """Logger de hitos del ETL (independiente del logger de orquestación)."""
-    return configurar_logger("binance_orquestador", PIPELINE_LOG)
+    """Logger de hitos y detalle del ETL (independiente del de orquestación)."""
+    return configurar_logger("binance_orquestador", PIPELINE_LOG, logging.DEBUG)
 
 
 def logger_orquestador() -> logging.Logger:
     """Logger detallado del orquestador principal."""
-    return configurar_logger("orquestador", ORQUESTADOR_LOG)
+    return configurar_logger("orquestador", ORQUESTADOR_LOG, logging.DEBUG)

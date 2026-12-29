@@ -33,11 +33,12 @@ from datetime import datetime
 from pathlib import Path
 
 BASE_DIR = Path(os.path.dirname(os.path.abspath(__file__)))
-sys.path.append(os.path.join(BASE_DIR, "data_ingestion"))
+sys.path.append(os.path.join(BASE_DIR, "motor_de_datos_api"))
 
-import ingestion_orchestrator_01 as etl_pipeline
+import orquestador_motor_datos_01 as etl_pipeline
+import exportador_snapshots_05 as export_outputs
 from entorno_grafico_00 import preparar_entorno_grafico
-from log_config_00 import logger_ingesta, logger_orquestador
+from configuracion_logs_00 import logger_ingesta, logger_orquestador
 
 GEMINI_DIR = BASE_DIR / "gemini_screen_control_v2"
 GEMINI_SCRIPT = GEMINI_DIR / "suborquestador_00.py"
@@ -46,7 +47,7 @@ NOTIFICA_TELEGRAM = GEMINI_DIR / "notifica_telegram_13.py"
 GRAFICA_SCRIPT = GEMINI_DIR / "envia_grafica_telegram_14.py"
 GEMINI_PYTHON = BASE_DIR / "venv" / "bin" / "python"
 SNAPSHOT_DIR_BTC = BASE_DIR / "outputs" / "btcusdt"
-PATRON_SNAPSHOT_5M = "Bitcoin_*_5.csv"
+PATRON_SNAPSHOT_5M = "snapshot_*_5.csv"
 SIMBOLO_SNAPSHOT = "BTCUSDT"
 # El timer procesa todos los pares únicamente en estas horas locales.
 HORAS_ALTS = frozenset({10, 18})
@@ -164,8 +165,26 @@ def _ultimo_snapshot_5m(logger) -> Path | None:
     return max(candidatos, key=lambda ruta: ruta.stat().st_mtime)
 
 
+def _validar_snapshot_fresco(
+    ruta: Path | None, tf: str, logger, etiqueta: str
+) -> bool:
+    """Valida por contenido (no por mtime) que el snapshot sea de la corrida."""
+    if ruta is None or not ruta.is_file():
+        logger.warning("[MAIN] %s no disponible: %s", etiqueta, ruta)
+        return False
+    ok, motivo = export_outputs.validar_frescura_snapshot(
+        ruta, tf, int(time.time() * 1000)
+    )
+    if not ok:
+        logger.warning(
+            "[MAIN] %s no es fresco (%s): %s", etiqueta, ruta.name, motivo
+        )
+        return False
+    return True
+
+
 def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
-    """Último snapshot 5m generado durante esta corrida."""
+    """Último snapshot 5m generado en esta corrida y fresco por contenido."""
     if not SNAPSHOT_DIR_BTC.is_dir():
         logger.warning(
             "[MAIN] No existe el directorio de snapshots de BTC: %s", SNAPSHOT_DIR_BTC
@@ -174,16 +193,43 @@ def _snapshot_5m_fresco(desde: float, logger) -> Path | None:
     reciente = _ultimo_snapshot_5m(logger)
     if reciente is None:
         return None
-    if reciente.stat().st_mtime >= desde:
+    if reciente.stat().st_mtime < desde:
         logger.info(
-            "[MAIN] Snapshot de esta corrida detectado: %s.", reciente.name
+            "[MAIN] El snapshot más reciente (%s) no se actualizó en esta corrida.",
+            reciente.name,
         )
-        return reciente
+        return None
+    if not _validar_snapshot_fresco(reciente, "5m", logger, "Snapshot 5m"):
+        return None
     logger.info(
-        "[MAIN] El snapshot más reciente (%s) no se actualizó en esta corrida.",
-        reciente.name,
+        "[MAIN] Snapshot 5m fresco de esta corrida detectado: %s.", reciente.name
     )
-    return None
+    return reciente
+
+
+def _par_snapshots_valido(
+    snapshot_5m: Path | None, logger, contexto: str
+) -> tuple[Path, Path] | None:
+    """Valida 5m y su 12h emparejado por contenido antes de usarlos."""
+    if snapshot_5m is None:
+        return None
+    if not _validar_snapshot_fresco(
+        snapshot_5m, "5m", logger, f"Snapshot 5m ({contexto})"
+    ):
+        return None
+    snapshot_12h = _snapshot_12h_emparejado(snapshot_5m)
+    if snapshot_12h is None:
+        logger.warning(
+            "[MAIN] %s: falta el snapshot 12h emparejado de %s.",
+            contexto,
+            snapshot_5m.name,
+        )
+        return None
+    if not _validar_snapshot_fresco(
+        snapshot_12h, "12h", logger, f"Snapshot 12h ({contexto})"
+    ):
+        return None
+    return snapshot_5m, snapshot_12h
 
 
 def _cerrar_pipes(proceso: subprocess.Popen) -> None:
@@ -332,17 +378,28 @@ def _cerrar_chrome(logger) -> None:
         )
 
 
-def _ejecutar_gemini(logger, snapshot: Path, timeout_s: float) -> int:
+def _ejecutar_gemini(
+    logger, snapshot: Path, snapshot_12h: Path, timeout_s: float
+) -> int:
     """Lanza el flujo de Gemini en su propio grupo y devuelve su código."""
     if not GEMINI_SCRIPT.exists():
         logger.error("[MAIN] No existe el flujo de Gemini: %s", GEMINI_SCRIPT)
         return EXIT_GEMINI_NO_DISPONIBLE
 
     preparar_entorno_grafico()
-    comando = [str(_python_pipeline()), str(GEMINI_SCRIPT)]
+    comando = [
+        str(_python_pipeline()),
+        str(GEMINI_SCRIPT),
+        "--snapshot-5m",
+        str(snapshot),
+        "--snapshot-12h",
+        str(snapshot_12h),
+    ]
     logger.info(
-        "[MAIN] Etapa Gemini: snapshot=%s timeout_s=%.0f comando=%s",
+        "[MAIN] Etapa Gemini: snapshot_5m=%s snapshot_12h=%s timeout_s=%.0f "
+        "comando=%s",
         snapshot.name,
+        snapshot_12h.name,
         timeout_s,
         " ".join(comando),
     )
@@ -396,7 +453,9 @@ def _snapshot_12h_emparejado(snapshot_5m: Path) -> Path | None:
     return candidato if candidato.is_file() else None
 
 
-def _ejecutar_grafica(logger, snapshot: Path) -> int:
+def _ejecutar_grafica(
+    logger, snapshot: Path, snapshot_12h: Path
+) -> int:
     """Genera y envía la gráfica local de Bollinger sin abrir Gemini/Chrome."""
     if not GRAFICA_SCRIPT.exists():
         logger.error(
@@ -404,19 +463,18 @@ def _ejecutar_grafica(logger, snapshot: Path) -> int:
         )
         return EXIT_GRAFICA_FALLO
 
-    comando = [str(_python_pipeline()), str(GRAFICA_SCRIPT)]
-    snapshot_12h = _snapshot_12h_emparejado(snapshot)
-    if snapshot_12h is not None:
-        comando += [
-            "--snapshot-5m",
-            str(snapshot),
-            "--snapshot-12h",
-            str(snapshot_12h),
-        ]
+    comando = [
+        str(_python_pipeline()),
+        str(GRAFICA_SCRIPT),
+        "--snapshot-5m",
+        str(snapshot),
+        "--snapshot-12h",
+        str(snapshot_12h),
+    ]
     logger.info(
         "[MAIN] Etapa gráfica: snapshot_5m=%s snapshot_12h=%s comando=%s",
         snapshot.name,
-        snapshot_12h.name if snapshot_12h else "(auto)",
+        snapshot_12h.name,
         " ".join(comando),
     )
     inicio = time.perf_counter()
@@ -474,13 +532,15 @@ def _ejecutar_etapa_grafica(
         )
         return EXIT_GRAFICA_FALLO
     snapshot = _snapshot_5m_fresco(inicio_wall, logger)
-    if snapshot is None:
+    par = _par_snapshots_valido(snapshot, logger, "gráfica")
+    if par is None:
         logger.warning(
-            "[MAIN] Gráfica omitida: no hay snapshot 5m fresco de BTC en %s.",
+            "[MAIN] Gráfica omitida: no hay par 5m/12h fresco de BTC en %s.",
             SNAPSHOT_DIR_BTC,
         )
         return EXIT_GRAFICA_FALLO
-    return _ejecutar_grafica(logger, snapshot)
+    snapshot, snapshot_12h = par
+    return _ejecutar_grafica(logger, snapshot, snapshot_12h)
 
 
 def _resumen_ingesta_parcial(resultado) -> str:
@@ -579,27 +639,31 @@ def _ejecutar_etapa_gemini(
         )
         return EXIT_GEMINI_OMITIDO
 
+    contexto = "forzar-gemini" if args.forzar_gemini else "corrida"
     if args.forzar_gemini:
         snapshot = _ultimo_snapshot_5m(logger)
         if snapshot is not None:
             logger.info(
-                "[MAIN] --forzar-gemini: se usa el snapshot disponible %s "
-                "aunque no sea nuevo.",
+                "[MAIN] --forzar-gemini: candidato %s (se valida frescura).",
                 snapshot.name,
             )
     else:
         snapshot = _snapshot_5m_fresco(inicio_wall, logger)
 
-    if snapshot is None:
+    par = _par_snapshots_valido(snapshot, logger, contexto)
+    if par is None:
         logger.warning(
-            "[MAIN] Etapa Gemini omitida: no hay snapshot 5m de BTC "
-            "disponible en %s (patrón %s).",
+            "[MAIN] Etapa Gemini omitida: no hay par de snapshots 5m/12h "
+            "fresco de BTC en %s (patrón %s).",
             SNAPSHOT_DIR_BTC,
             PATRON_SNAPSHOT_5M,
         )
         return EXIT_GEMINI_OMITIDO
+    snapshot, snapshot_12h = par
 
-    codigo_gemini = _ejecutar_gemini(logger, snapshot, args.timeout_gemini)
+    codigo_gemini = _ejecutar_gemini(
+        logger, snapshot, snapshot_12h, args.timeout_gemini
+    )
     if codigo_gemini != 0:
         logger.error(
             "[MAIN] Pipeline abortado por fallo de la etapa Gemini: "
@@ -737,7 +801,7 @@ def main():
         simbolos if simbolos is not None else "todos los pares",
     )
     logger.info(
-        "[MAIN] Delegando en sub-orquestador ETL: ingestion_orchestrator_01.ejecutar_pipeline."
+        "[MAIN] Delegando en sub-orquestador ETL: orquestador_motor_datos_01.ejecutar_pipeline."
     )
 
     resultado = None

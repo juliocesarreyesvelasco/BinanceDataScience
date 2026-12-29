@@ -203,14 +203,14 @@ class TestParserRespuesta(unittest.TestCase):
             r.escribir_bitacora(
                 ruta,
                 RESPUESTA_REAL,
-                Path("Bitcoin_2026_0000_5.csv"),
+                Path("snapshot_2026_0000_5.csv"),
                 datos,
                 r._hash_texto(RESPUESTA_REAL),
                 timestamp,
             )
             contenido = ruta.read_text(encoding="utf-8")
         self.assertIn(f"- timestamp: {timestamp}", contenido)
-        self.assertIn(f"## {timestamp} — Bitcoin_2026_0000_5.csv", contenido)
+        self.assertIn(f"## {timestamp} — snapshot_2026_0000_5.csv", contenido)
         self.assertIn("Texto del escenario alcista", contenido)
         self.assertIn("Selección interna del escenario predominante", contenido)
         self.assertNotIn("matplotlib", contenido)

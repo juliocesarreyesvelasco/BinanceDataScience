@@ -1,7 +1,7 @@
 """control_orchestrator_01.py: Coordina ejecuciones del pipeline para el bot de Telegram.
 
 Este módulo es deliberadamente independiente del pipeline: no importa nada de
-`data_ingestion/`. Solo invoca el orquestador existente como subproceso y
+`motor_de_datos_api/`. Solo invoca el orquestador existente como subproceso y
 comparte con él el lock `logs/pipeline.lock`.
 """
 

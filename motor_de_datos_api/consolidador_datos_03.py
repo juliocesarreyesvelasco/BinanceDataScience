@@ -1,9 +1,11 @@
+import io
 from pathlib import Path
 from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
-import core_storage_04 as storage
+import almacenamiento_csv_04 as storage
+from configuracion_timeframes_00 import INTERVALO_MS
 
 ZONA_HORARIA = ZoneInfo("America/Mexico_City")
 
@@ -13,8 +15,6 @@ COLUMNAS_KLINES = [
     "taker_buy_base_asset_volume", "taker_buy_quote_asset_volume",
 ]
 COLUMNAS_KLINES_ESTADO = COLUMNAS_KLINES + ["fecha_procesamiento"]
-
-INTERVALO_MS = {"5m": 300_000, "15m": 900_000, "12h": 43_200_000}
 
 RENOMBRES_SENTIMIENTO = {
     "open_interest": {"sumOpenInterest": "oi_sum_open_interest", "sumOpenInterestValue": "oi_value_usd", "CMCCirculatingSupply": "oi_cmc_circulating_supply"},
@@ -109,17 +109,12 @@ def normalizar_klines(datos: list) -> pd.DataFrame:
     df = df.sort_values("open_time_ms").reset_index(drop=True)
     return df.reindex(columns=COLUMNAS_KLINES)
 
-def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
-    if not archivo.exists():
-        return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
-    df = _leer_csv(archivo)
-    if "open_time_ms" not in df.columns:
-        return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
+def _normalizar_dataset_leido(df: pd.DataFrame, columnas_vacias) -> pd.DataFrame:
+    if df is None or df.empty or "open_time_ms" not in df.columns:
+        return pd.DataFrame(columns=columnas_vacias)
     df = _coerce_klines(df)
     df = df.drop_duplicates(subset=["open_time_ms"], keep="last")
     df = df.sort_values("open_time_ms").reset_index(drop=True)
-    # La reconstrucción por cola necesita la historia completa (sentimiento,
-    # funding y derivadas) para no perderla al reescribir el dataset.
     # PyArrow interpreta `fecha_local` con offset como UTC; se restaura la
     # zona local para que al reescribir no se pierda el offset original.
     if "fecha_local" in df.columns:
@@ -128,6 +123,56 @@ def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
             .dt.tz_convert(ZONA_HORARIA)
         )
     return df
+
+
+def cargar_estado_klines(archivo: Path) -> pd.DataFrame:
+    if not archivo.exists():
+        return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
+    try:
+        df = _leer_csv(archivo)
+    except (ValueError, OSError):
+        return pd.DataFrame(columns=COLUMNAS_KLINES_ESTADO)
+    return _normalizar_dataset_leido(df, COLUMNAS_KLINES_ESTADO)
+
+
+def _leer_texto_dataset(texto: str | None) -> pd.DataFrame:
+    if not texto:
+        return pd.DataFrame()
+    try:
+        return pd.read_csv(io.StringIO(texto), low_memory=False)
+    except pd.errors.EmptyDataError:
+        return pd.DataFrame()
+    except (ValueError, TypeError):
+        return pd.DataFrame()
+
+
+def cargar_cola_dataset(archivo: Path, desde_ms: int) -> pd.DataFrame:
+    """Carga solo las filas del dataset con `open_time_ms` >= desde_ms."""
+    if not archivo.exists():
+        return pd.DataFrame(columns=COLUMNAS_DATASET)
+    texto = storage.leer_texto_cola_csv(archivo, desde_ms)
+    df = _leer_texto_dataset(texto)
+    return _normalizar_dataset_leido(df, COLUMNAS_DATASET)
+
+
+def cargar_ultima_fila_dataset(archivo: Path) -> pd.DataFrame:
+    """Carga solo la última fila del dataset (sin leer la historia completa)."""
+    if not archivo.exists():
+        return pd.DataFrame(columns=COLUMNAS_DATASET)
+    texto = storage.leer_texto_ultima_fila_csv(archivo)
+    df = _leer_texto_dataset(texto)
+    return _normalizar_dataset_leido(df, COLUMNAS_DATASET)
+
+
+def dataset_tiene_datos(archivo: Path) -> bool:
+    """True si el dataset existe y tiene al menos una fila de datos."""
+    archivo = Path(archivo)
+    try:
+        if not archivo.exists() or archivo.stat().st_size == 0:
+            return False
+    except OSError:
+        return False
+    return storage.leer_texto_ultima_fila_csv(archivo) is not None
 
 def detectar_huecos(df: pd.DataFrame, tf: str) -> list[tuple[int, int]]:
     intervalo = INTERVALO_MS.get(tf)
@@ -553,6 +598,63 @@ def guardar_dataset_incremental(
                 )
     storage.escribir_csv(df, archivo)
     return archivo, False
+
+def guardar_cola_dataset(
+    df_tail: pd.DataFrame,
+    archivo: Path,
+    logger=None,
+) -> bool:
+    """Guarda la cola recalculada conservando la historia anterior.
+
+    Usa reemplazo por byte offset localizando la primera fila de `df_tail`
+    (sin cargar la historia en memoria). Si no puede, reescribe completo
+    conservando las filas anteriores a esa primera fila. Devuelve True si usó
+    el reemplazo incremental.
+    """
+    archivo = Path(archivo)
+    if df_tail is None or df_tail.empty:
+        return False
+    if archivo.exists() and archivo.stat().st_size > 0:
+        try:
+            if storage.reemplazar_cola_csv_por_tiempo(df_tail, archivo):
+                return True
+        except Exception as error:  # noqa: BLE001 - nunca dejar el dataset a medias
+            if logger is not None:
+                logger.warning(
+                    "[DATASET] %s: reemplazo incremental falló (%s); se reescribe completo.",
+                    archivo.name, error,
+                )
+        try:
+            previo = cargar_estado_klines(archivo)
+            if not previo.empty and "open_time_ms" in previo.columns:
+                primero = int(df_tail["open_time_ms"].iloc[0])
+                historia = previo.loc[previo["open_time_ms"] < primero]
+                columnas = list(df_tail.columns)
+                combinado = pd.concat(
+                    [historia.reindex(columns=columnas), df_tail],
+                    ignore_index=True,
+                    sort=False,
+                )
+                combinado = combinado.drop_duplicates(
+                    subset=["open_time_ms"], keep="last"
+                )
+                combinado = combinado.sort_values("open_time_ms").reset_index(drop=True)
+                storage.escribir_csv(combinado, archivo)
+                return False
+            if logger is not None:
+                logger.warning(
+                    "[DATASET] %s: historia previa ilegible; se escribe solo la cola.",
+                    archivo.name,
+                )
+        except Exception as error:  # noqa: BLE001
+            if logger is not None:
+                logger.warning(
+                    "[DATASET] %s: reescritura completa falló (%s); se escribe solo la cola.",
+                    archivo.name, error,
+                )
+    storage.escribir_csv(df_tail, archivo)
+    return False
+
 
 def auditar_dataset(logger, symbol: str, tf: str, filas_previas: int, filas_nuevas: int,
                     df_dataset: pd.DataFrame, incorporadas: int = None,
